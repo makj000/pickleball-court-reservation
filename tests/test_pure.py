@@ -2349,6 +2349,7 @@ def test_run_agent_sends_telegram_when_model_call_fails(monkeypatch):
     sent = []
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
     monkeypatch.setattr(booking_agent, "send_telegram", sent.append)
+    monkeypatch.setattr(booking_agent, "_prefill_defaults_without_model", lambda: None)
     monkeypatch.setattr(
         booking_agent, "_get_prep_context",
         lambda: {"today": "2026-10-30", "candidates": [{"already_prefilled": False}], "imminent_target": None},
@@ -2387,3 +2388,41 @@ def test_release_session_sends_telegram_when_no_release_targets(monkeypatch):
     scheduler._run_release_probe_session()
     assert len(sent) == 1
     assert "2026-11-07" in sent[0]
+
+
+def test_run_agent_prep_prefills_defaults_when_model_fails(monkeypatch):
+    import booking_agent
+
+    state = {"auto_book_slots": [], "watched_slots": [], "weekend_target_prefilled_dates": []}
+    sent = []
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setattr(booking_agent, "send_telegram", sent.append)
+    monkeypatch.setattr(booking_agent, "load_state", lambda: state)
+    monkeypatch.setattr(booking_agent, "save_state", lambda s: None)
+    monkeypatch.setattr(
+        booking_agent, "_get_prep_context",
+        lambda: {
+            "today": "2026-10-24",
+            "candidates": [{
+                "date": "2026-11-14", "weekday_name": "Saturday",
+                "already_prefilled": "2026-11-14" in state["weekend_target_prefilled_dates"],
+                "is_holiday_adjacent": False,
+            }],
+            "imminent_target": None,
+        },
+    )
+
+    class FailingClient:
+        class messages:
+            @staticmethod
+            def create(**kwargs):
+                raise RuntimeError("credit balance is too low")
+
+    monkeypatch.setattr(booking_agent.anthropic, "Anthropic", lambda: FailingClient)
+
+    booking_agent.run_agent("prep")
+    assert {(a["date"], a["time"]) for a in state["auto_book_slots"]} == {
+        ("2026-11-14", "8:00 AM"), ("2026-11-14", "9:00 AM"), ("2026-11-14", "10:00 AM"),
+    }
+    assert state["weekend_target_prefilled_dates"] == ["2026-11-14"]
+    assert any("without the model" in m for m in sent)

@@ -361,6 +361,26 @@ Process:
 
 # ── Agent loop ─────────────────────────────────────────────────────────────────
 
+def _prefill_defaults_without_model() -> None:
+    """Fallback so a model failure never leaves a new weekend with an empty checklist."""
+    context = _get_prep_context()
+    pending = [c for c in context["candidates"] if not c["already_prefilled"]]
+    if not pending:
+        return
+    state = load_state()
+    lines = []
+    for c in pending:
+        times = [t for t in WEEKEND_TARGET_TIMES]
+        if c["is_holiday_adjacent"]:
+            _set_weekend_target_defaults(state, c["date"], auto_book_times=[], watch_times=times)
+            lines.append(f"{c['date']} ({c['weekday_name']}): watch {', '.join(times)} (holiday-adjacent)")
+        else:
+            _set_weekend_target_defaults(state, c["date"], auto_book_times=times, watch_times=[])
+            lines.append(f"{c['date']} ({c['weekday_name']}): auto-book {', '.join(times)}")
+    save_state(state)
+    send_telegram("Prefilled default weekend targets without the model:\n" + "\n".join(lines))
+
+
 def _alert_agent_failure(phase: str, detail: str) -> None:
     try:
         send_telegram(f"❌ Booking agent ({phase}) failed: {detail}")
@@ -396,6 +416,8 @@ def run_agent(phase: str) -> bool:
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print(f"Booking agent ({phase}): ANTHROPIC_API_KEY not set, skipping.")
         _alert_agent_failure(phase, "ANTHROPIC_API_KEY not set")
+        if phase == "prep":
+            _prefill_defaults_without_model()
         return False
 
     if phase == "prep":
@@ -474,6 +496,9 @@ def run_agent(phase: str) -> bool:
         if done:
             print(f"Booking agent ({phase}) done after {iteration + 1} iteration(s).")
             break
+
+    if phase == "prep":
+        _prefill_defaults_without_model()
 
     if phase == "report":
         email_body = "\n\n".join(report_texts).strip()
