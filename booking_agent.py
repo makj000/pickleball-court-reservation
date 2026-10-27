@@ -361,6 +361,13 @@ Process:
 
 # ── Agent loop ─────────────────────────────────────────────────────────────────
 
+def _alert_agent_failure(phase: str, detail: str) -> None:
+    try:
+        send_telegram(f"❌ Booking agent ({phase}) failed: {detail}")
+    except Exception as exc:
+        print(f"Booking agent ({phase}) failure alert not sent: {exc}")
+
+
 def run_agent(phase: str) -> bool:
     """Run a booking-agent phase. Called from monitor.handler."""
     if phase not in ("prep", "report"):
@@ -388,6 +395,7 @@ def run_agent(phase: str) -> bool:
 
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print(f"Booking agent ({phase}): ANTHROPIC_API_KEY not set, skipping.")
+        _alert_agent_failure(phase, "ANTHROPIC_API_KEY not set")
         return False
 
     if phase == "prep":
@@ -426,6 +434,7 @@ def run_agent(phase: str) -> bool:
             )
         except Exception as exc:
             print(f"Booking agent ({phase}) error: {type(exc).__name__}: {exc}")
+            _alert_agent_failure(phase, f"{type(exc).__name__}: {exc}")
             break
         messages.append({"role": "assistant", "content": response.content})
 

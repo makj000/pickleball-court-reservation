@@ -550,6 +550,13 @@ def _run_queued_scheduled_probe(token: str) -> None:
         save_state(state)
 
 
+def _alert_release_session_skipped(reason: str) -> None:
+    try:
+        send_telegram(f"⚠️ Release session skipped, nothing will be booked: {reason}")
+    except Exception as exc:
+        print(f"Release session skip alert not sent: {exc}")
+
+
 def _run_release_probe_session() -> None:
     """Own the 7:58–8:02 AM slot-release window.
 
@@ -560,6 +567,7 @@ def _run_release_probe_session() -> None:
     """
     if not AUTO_BOOKING_ENABLED:
         print(f"Skipping release probe session: {AUTO_BOOKING_DISABLED_MESSAGE}")
+        _alert_release_session_skipped(AUTO_BOOKING_DISABLED_MESSAGE)
         return
 
     import time as _time
@@ -576,6 +584,7 @@ def _run_release_probe_session() -> None:
     release_times = _weekend_release_booking_times(new_day, state)
     if not release_times:
         print("Skipping release probe session: no release targets for this weekend.")
+        _alert_release_session_skipped(f"no release targets checked for {new_day.isoformat()}")
         return
     blind_booking_order = _paired_court_order([])
     used_release_accounts: set[int] = set()
@@ -605,6 +614,7 @@ def _run_release_probe_session() -> None:
     state = load_state()
     if _active_scan_started_at(state):
         print("Release probe session: another scan in progress, skipping.")
+        _alert_release_session_skipped("another scan was in progress")
         return
     started_at = _utc_now_iso()
     state["scan_started_at"] = started_at

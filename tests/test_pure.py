@@ -2339,3 +2339,51 @@ def test_fetch_availability_map_closes_browser_on_error(monkeypatch):
     with pytest.raises(RuntimeError):
         asyncio.run(browser.fetch_availability_map([date(2026, 8, 15)]))
     assert closed == [True]
+
+
+# ── failure alerts ────────────────────────────────────────────────────────────
+
+def test_run_agent_sends_telegram_when_model_call_fails(monkeypatch):
+    import booking_agent
+
+    sent = []
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setattr(booking_agent, "send_telegram", sent.append)
+    monkeypatch.setattr(
+        booking_agent, "_get_prep_context",
+        lambda: {"today": "2026-10-30", "candidates": [{"already_prefilled": False}], "imminent_target": None},
+    )
+
+    class FailingClient:
+        class messages:
+            @staticmethod
+            def create(**kwargs):
+                raise RuntimeError("credit balance is too low")
+
+    monkeypatch.setattr(booking_agent.anthropic, "Anthropic", lambda: FailingClient)
+
+    booking_agent.run_agent("prep")
+    assert len(sent) == 1
+    assert "prep" in sent[0] and "credit balance is too low" in sent[0]
+
+
+def test_release_session_sends_telegram_when_no_release_targets(monkeypatch):
+    import scheduler
+
+    sent = []
+    fake_now = datetime(2026, 10, 24, 7, 58, tzinfo=scheduler.PT)
+
+    class FakeDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fake_now
+
+    monkeypatch.setattr(scheduler, "AUTO_BOOKING_ENABLED", True)
+    monkeypatch.setattr(scheduler, "datetime", FakeDatetime)
+    monkeypatch.setattr(scheduler, "load_state", lambda: {})
+    monkeypatch.setattr(scheduler, "_weekend_release_booking_times", lambda d, s: ())
+    monkeypatch.setattr(scheduler, "send_telegram", sent.append)
+
+    scheduler._run_release_probe_session()
+    assert len(sent) == 1
+    assert "2026-11-07" in sent[0]
