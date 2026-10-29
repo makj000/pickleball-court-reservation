@@ -241,6 +241,22 @@ def _weekend_is_holiday_adjacent(saturday: date) -> bool:
     return any(d in us_holidays for d in (friday, saturday, sunday, monday))
 
 
+_HOLIDAY_REMINDER_LEAD_DAYS = 22
+
+
+def _weekday_holiday_reminder(today: date) -> str | None:
+    target = today + timedelta(days=_HOLIDAY_REMINDER_LEAD_DAYS)
+    name = holidays.US().get(target)
+    if not name or target.weekday() >= 5:
+        return None
+    release_day = target - timedelta(days=14)
+    return (
+        f"Weekday public holiday coming up: {name}, {target.isoformat()} ({target.strftime('%A')}). "
+        f"Courts open for booking on {release_day.isoformat()} ({release_day.strftime('%A')}) at 8:00 AM. "
+        "Decide whether you want to play and book manually."
+    )
+
+
 def _get_prep_context() -> dict:
     state = load_state()
     today = date.today()
@@ -395,6 +411,11 @@ def run_agent(phase: str) -> bool:
         return True
 
     now_pt = datetime.now(tz=PT)
+
+    if phase == "prep":
+        reminder = _weekday_holiday_reminder(now_pt.date())
+        if reminder:
+            send_telegram(reminder)
 
     if phase == "report" and now_pt.weekday() < 5:
         report_text = _weekday_report_text(load_state(), now_pt)

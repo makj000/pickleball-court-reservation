@@ -82,7 +82,7 @@ Claude (claude-haiku-4-5) runs two phases, both dispatched from `run_agent(phase
 Claude（claude-haiku-4-5）运行两个阶段，都通过 `run_agent(phase)` 分发。每个阶段的 Telegram 消息就是该职责唯一的自动通知——不再有单独的"watch agent"了（已退役；它基于历史规律的判断逻辑已经并入下面的 prep 阶段）。
 
 ### prep phase — weekend-target planner
-EventBridge rule `pickleball-booking-agent-prep`, `cron(30 14 ? * FRI,SAT,SUN *)` (7:30 AM PT, **Fri/Sat/Sun only** — Mon-Thu runs are a mathematically guaranteed no-op: today+21 shares today's weekday, today+22 and today+15 are both tomorrow's weekday, so none of the three offsets can land on a weekend unless today is Fri/Sat/Sun). `run_agent("prep")` also has its own cheap pre-check that skips the model call entirely if there's truly nothing to do, as a second layer independent of the schedule.
+EventBridge rule `pickleball-booking-agent-prep`, `cron(30 14 * * ? *)` (7:30 AM PT, daily). The weekend planner below only has work on Fri/Sat/Sun, but the daily run also sends a Telegram reminder 22 days ahead of any weekday US public holiday (e.g. Veterans Day 2026-11-11, a Wednesday) so the user can decide whether to book it manually — weekday dates are not covered by the checklist or the 7:58 AM release burst. `run_agent("prep")` also has its own cheap pre-check that skips the model call entirely if there's truly nothing to do, as a second layer independent of the schedule.
 
 Job: for the weekend newly entering the 21-22-day preview window, and not yet touched (`weekend_target_prefilled_dates`), decide default checklist state:
 - Holiday-adjacent (`holidays` package, checks Fri/Sat/Sun/Mon around the weekend) → both times default to 👁 watch, never auto-book.

@@ -752,7 +752,7 @@
       position: fixed;
       z-index: 180;
       display: none;
-      width: min(320px, calc(100vw - 24px));
+      width: min(400px, calc(100vw - 24px));
       background: white;
       border: 1px solid #d1d5db;
       border-radius: 8px;
@@ -1440,7 +1440,7 @@ let _cancelStartedAt = null;
 // ── Browser notification dedup ────────────────────────────────────────────────
 const _notifiedKeys = new Set();
 const _apiLogs = [];
-const UI_VERSION = '1.4.7';
+const UI_VERSION = '1.4.9';
 
 function renderVersionInfo() {
   const uiEl = document.getElementById('ui-version');
@@ -2932,7 +2932,11 @@ function isSafeReservationImageUrl(url) {
 
 function reservationConfirmationImageHtml(account) {
   const url = reservationConfirmationImageUrl(account);
-  if (!isSafeReservationImageUrl(url)) return '';
+  if (!isSafeReservationImageUrl(url)) {
+    if (!account.booking_id) return '';
+    const bookingUrl = 'https://www.rec.us/app/bookings/' + encodeURIComponent(account.booking_id);
+    return `<div class="reservation-popover-row"><a href="${escAttr(bookingUrl)}" target="_blank" rel="noopener noreferrer">View invoice / receipt on rec.us</a></div>`;
+  }
   const pdfUrl = reservationConfirmationPdfUrl(account);
   const safePdfUrl = typeof pdfUrl === 'string' && (pdfUrl.startsWith('https://') || pdfUrl.startsWith('http://')) ? pdfUrl : '';
   const filename = [

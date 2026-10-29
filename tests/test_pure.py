@@ -2426,3 +2426,19 @@ def test_run_agent_prep_prefills_defaults_when_model_fails(monkeypatch):
     }
     assert state["weekend_target_prefilled_dates"] == ["2026-11-14"]
     assert any("without the model" in m for m in sent)
+
+
+def test_weekday_holiday_reminder_fires_22_days_before_weekday_holiday():
+    import booking_agent
+
+    msg = booking_agent._weekday_holiday_reminder(date(2026, 10, 20))
+    assert "Veterans Day" in msg and "2026-11-11 (Wednesday)" in msg
+    assert "2026-10-28 (Wednesday)" in msg
+
+
+def test_weekday_holiday_reminder_skips_ordinary_days_and_weekend_holidays():
+    import booking_agent
+
+    assert booking_agent._weekday_holiday_reminder(date(2026, 10, 21)) is None
+    # 2026-07-04 is a Saturday: covered by the weekend planner, not this reminder.
+    assert booking_agent._weekday_holiday_reminder(date(2026, 6, 12)) is None

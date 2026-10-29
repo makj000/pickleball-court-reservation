@@ -81,7 +81,7 @@ Resources:
       # weekday, today+22 is tomorrow's, today+15 is also tomorrow's — none
       # of the three can be Sat/Sun on a Mon-Thu run). Mon-Thu runs are a
       # guaranteed no-op, so don't schedule them at all.
-      ScheduleExpression: cron(30 14 ? * FRI,SAT,SUN *)
+      ScheduleExpression: cron(30 14 * * ? *)
       State: ENABLED
       Tags:
         - Key: Project
