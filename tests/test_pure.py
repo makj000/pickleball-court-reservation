@@ -220,11 +220,11 @@ def test_weekend_target_checked_times_reads_auto_book_slots_only_for_that_date()
     state = {
         "auto_book_slots": [
             {"date": "2026-06-13", "time": "9:00 AM"},
-            {"date": "2026-06-13", "time": "10:00 AM"},  # no longer a weekend target time, must be ignored
+            {"date": "2026-06-13", "time": "10:00 AM"},
             {"date": "2026-06-20", "time": "8:00 AM"},  # different date, must not leak in
         ],
     }
-    assert state_mod._weekend_target_checked_times(state, "2026-06-13") == ("9:00 AM",)
+    assert state_mod._weekend_target_checked_times(state, "2026-06-13") == ("9:00 AM", "10:00 AM")
     assert state_mod._weekend_target_checked_times(state, "2026-06-20") == ("8:00 AM",)
     assert state_mod._weekend_target_checked_times(state, "2026-06-27") == ()
 
@@ -234,11 +234,11 @@ def test_set_weekend_target_defaults_writes_auto_book_and_watch_all_courts():
 
     state = {"auto_book_slots": [], "watched_slots": [], "weekend_target_prefilled_dates": []}
     state_mod._set_weekend_target_defaults(
-        state, "2026-06-13", auto_book_times=["8:00 AM"], watch_times=["9:00 AM"],
+        state, "2026-06-13", auto_book_times=["8:00 AM", "9:00 AM"], watch_times=["10:00 AM"],
     )
-    assert [s["time"] for s in state["auto_book_slots"]] == ["8:00 AM"]
+    assert sorted((s["time"] for s in state["auto_book_slots"]), key=str) == ["8:00 AM", "9:00 AM"]
     assert {s["court"] for s in state["watched_slots"]} == {"6", "4", "5"}
-    assert all(s["time"] == "9:00 AM" for s in state["watched_slots"])
+    assert all(s["time"] == "10:00 AM" for s in state["watched_slots"])
     assert state_mod._is_weekend_target_prefilled(state, "2026-06-13") is True
     assert state_mod._is_weekend_target_prefilled(state, "2026-06-20") is False
 
@@ -2158,16 +2158,16 @@ def test_set_weekend_targets_tool_writes_and_refuses_to_overwrite(monkeypatch):
         "watch_times": [],
     })
     assert result["ok"] is True
-    assert len(state["auto_book_slots"]) == 2  # 10:00 AM is not a weekend target time
+    assert len(state["auto_book_slots"]) == 3
 
     # Second call for the same date must be a no-op, even with different args.
     result2 = booking_agent_mod._set_weekend_targets_tool({
         "date": "2026-06-13",
         "auto_book_times": [],
-        "watch_times": ["8:00 AM", "9:00 AM"],
+        "watch_times": ["8:00 AM", "9:00 AM", "10:00 AM"],
     })
     assert result2["ok"] is False
-    assert len(state["auto_book_slots"]) == 2  # unchanged
+    assert len(state["auto_book_slots"]) == 3  # unchanged
 
 
 def test_weekday_report_includes_booking_made_today():
@@ -2422,7 +2422,7 @@ def test_run_agent_prep_prefills_defaults_when_model_fails(monkeypatch):
 
     booking_agent.run_agent("prep")
     assert {(a["date"], a["time"]) for a in state["auto_book_slots"]} == {
-        ("2026-11-14", "8:00 AM"), ("2026-11-14", "9:00 AM"),
+        ("2026-11-14", "8:00 AM"), ("2026-11-14", "9:00 AM"), ("2026-11-14", "10:00 AM"),
     }
     assert state["weekend_target_prefilled_dates"] == ["2026-11-14"]
     assert any("without the model" in m for m in sent)

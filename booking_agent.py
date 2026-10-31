@@ -212,7 +212,7 @@ PREP_TOOLS: list[dict] = [
             "(check already_prefilled in get_context first — this is a no-op if it's already "
             "true, to never overwrite the user's own edits). auto_book_times go to $ auto-book, "
             "watch_times go to \U0001f441️ watch-only. Times must be from "
-            "WEEKEND_TARGET_TIMES (8:00 AM, 9:00 AM)."
+            "WEEKEND_TARGET_TIMES (8:00 AM, 9:00 AM, 10:00 AM)."
         ),
         "input_schema": {
             "type": "object",
@@ -336,21 +336,21 @@ You are a pickleball court weekend-target planning agent running once a day.
 
 Your job: for each weekend (Saturday/Sunday) that has newly entered the 3-week
 preview window and has not been prefilled yet, set default checkbox state for
-8:00 AM and 9:00 AM — then tell the user what you set via Telegram.
+8:00 AM, 9:00 AM, and 10:00 AM — then tell the user what you set via Telegram.
 
 Process:
 1. Call get_context.
 2. For each entry in `candidates` where already_prefilled is false:
-   - Default rule: if is_holiday_adjacent is true, put BOTH times into
+   - Default rule: if is_holiday_adjacent is true, put ALL THREE times into
      watch_times (not auto_book_times) — the user may be away for the
      holiday, and can manually switch a time to auto-book if they do want
-     to play. Otherwise, start from both times in auto_book_times.
+     to play. Otherwise, start from all three times in auto_book_times.
    - Then cross-check `history_summary` for this weekend's weekday (Saturday
-     or Sunday). For each of the two times, look at its row in
+     or Sunday). For each of the three times, look at its row in
      by_weekday_time (matched by weekday + time) and its presence in
      recent_examples:
      - If there is a clear, consistent pattern of NOT playing that specific
-       time (near-zero recent_count while the other time for the same
+       time (near-zero recent_count while the other two times for the same
        weekday are consistently booked), move just that time from
        auto_book_times to watch_times instead, and say why in your message.
      - A time with no history at all (e.g. a newly added time slot) is NOT

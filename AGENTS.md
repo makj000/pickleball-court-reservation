@@ -73,8 +73,8 @@ Queued from the 7:45 AM EventBridge tick; fires ~7:58 AM via SQS (780s delay).
 The single source of truth for what gets auto-booked ($) vs. only watched (👁) for any given weekend date + time is `auto_book_slots` / `watched_slots`, editable directly in the big timetable in the UI (scroll down — it now renders `LOOKAHEAD_DAYS` = 23 days out). `_weekend_release_booking_times()` reads this at release time; an empty checklist for a date means "don't book that weekend," never a hardcoded fallback.
 判断某个周末的某个时段是该自动预订（$）还是只关注（👁），唯一的依据是 `auto_book_slots` / `watched_slots`，可以直接在前端大表格里编辑（往下滚动——现在会渲染到 `LOOKAHEAD_DAYS` = 23 天后）。抢票时 `_weekend_release_booking_times()` 读取的就是这份数据；某个日期的 checklist 为空，就意味着"这个周末不订"，绝不会退回到任何写死的默认值。
 
-Eligible times: `WEEKEND_TARGET_TIMES` = 8:00 AM, 9:00 AM (config.py; 10:00 AM dropped 2026-10-27, nobody wanted it). At release time, `_blind_book_release_targets` races one rec.us account per checked time in parallel — 1 or 2 accounts, whatever's actually checked.
-可选时段：`WEEKEND_TARGET_TIMES` = 8:00 AM、9:00 AM（config.py；2026-10-27 去掉了 10:00 AM，没人想去）。抢票时 `_blind_book_release_targets` 会为每个被勾选的时段并行分配一个 rec.us 账号——实际勾选了几个时段就用几个账号（1或2个）。
+Eligible times: `WEEKEND_TARGET_TIMES` = 8:00 AM, 9:00 AM, 10:00 AM (config.py). At release time, `_blind_book_release_targets` races one rec.us account per checked time in parallel — 2 accounts/2 times or 3 accounts/3 times, whatever's actually checked.
+可选时段：`WEEKEND_TARGET_TIMES` = 8:00 AM、9:00 AM、10:00 AM（config.py）。抢票时 `_blind_book_release_targets` 会为每个被勾选的时段并行分配一个 rec.us 账号——实际勾选了几个时段就用几个账号（2或3个）。
 
 ## Booking Agent (booking_agent.py)
 
@@ -85,8 +85,8 @@ Claude（claude-haiku-4-5）运行两个阶段，都通过 `run_agent(phase)` �
 EventBridge rule `pickleball-booking-agent-prep`, `cron(30 14 * * ? *)` (7:30 AM PT, daily). The weekend planner below only has work on Fri/Sat/Sun, but the daily run also sends a Telegram reminder 22 days ahead of any weekday US public holiday (e.g. Veterans Day 2026-11-11, a Wednesday) so the user can decide whether to book it manually — weekday dates are not covered by the checklist or the 7:58 AM release burst. `run_agent("prep")` also has its own cheap pre-check that skips the model call entirely if there's truly nothing to do, as a second layer independent of the schedule.
 
 Job: for the weekend newly entering the 21-22-day preview window, and not yet touched (`weekend_target_prefilled_dates`), decide default checklist state:
-- Holiday-adjacent (`holidays` package, checks Fri/Sat/Sun/Mon around the weekend) → both times default to 👁 watch, never auto-book.
-- Otherwise → both times default to $ auto-book.
+- Holiday-adjacent (`holidays` package, checks Fri/Sat/Sun/Mon around the weekend) → all three times default to 👁 watch, never auto-book.
+- Otherwise → all three times default to $ auto-book.
 - Then cross-checks `booking_history` (via `_history_summary`, moved here from the old watch_agent.py): a time with a clear, consistent pattern of *not* being played gets moved to watch instead — but a time with no history at all (e.g. a newly added slot) is left at the default, never penalized for lack of data.
 
 Also checks the weekend 15 days out (tomorrow's live release target, if tomorrow is a release day) and warns in the same Telegram message if nothing is checked to book there — the last chance to notice before it's too late.

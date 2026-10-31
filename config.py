@@ -24,7 +24,7 @@ LOOKAHEAD_DAYS = 23
 
 # Weekend release times eligible for the weekend-target auto-book/watch feature,
 # in SLOT_TIMES order.
-WEEKEND_TARGET_TIMES = ("8:00 AM", "9:00 AM")
+WEEKEND_TARGET_TIMES = ("8:00 AM", "9:00 AM", "10:00 AM")
 
 # ── Credentials ───────────────────────────────────────────────────────────────
 EMAIL    = os.environ.get("REC_US_LOGIN") or os.environ.get("EMAIL", "")
