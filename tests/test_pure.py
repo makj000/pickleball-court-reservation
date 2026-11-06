@@ -2442,3 +2442,32 @@ def test_weekday_holiday_reminder_skips_ordinary_days_and_weekend_holidays():
     assert booking_agent._weekday_holiday_reminder(date(2026, 10, 21)) is None
     # 2026-07-04 is a Saturday: covered by the weekend planner, not this reminder.
     assert booking_agent._weekday_holiday_reminder(date(2026, 6, 12)) is None
+
+
+def test_fetch_my_reservations_includes_every_hour_of_a_multi_hour_booking(monkeypatch):
+    import rec_api as rec_api_mod
+
+    site = {"id": "site-4", "courtNumber": "Court 4 - Pickleball"}
+    first = {"id": "res-1", "facilityRentalId": "fr-1",
+             "reservationTimestampRange": ["2099-11-11 08:00:00", "2099-11-11 09:00:00"]}
+    second = {"id": "res-2", "facilityRentalId": "fr-1",
+              "reservationTimestampRange": ["2099-11-11 09:00:00", "2099-11-11 10:00:00"]}
+    list_page = {
+        "data": [{"id": "bk-1", "status": "confirmed", "timeStatus": "future", "facilityRentalId": "fr-1"}],
+        "included": {"reservations": [first], "sites": [site], "reservationSiteIds": {"res-1": ["site-4"]}},
+        "meta": {"pg": {"num": 1, "size": 100, "totalResults": 1}},
+    }
+    detail = {"included": {"reservations": [first, second], "sites": [site],
+                           "reservationSiteIds": {"res-1": ["site-4"], "res-2": ["site-4"]}}}
+
+    def fake_rec_api(url, **kwargs):
+        return 200, (detail if "/v1/bookings/bk-1" in url else {})
+
+    monkeypatch.setattr(rec_api_mod, "_rec_user_id", lambda jwt: "user-1")
+    monkeypatch.setattr(rec_api_mod, "_rec_api_required", lambda url, **kwargs: list_page)
+    monkeypatch.setattr(rec_api_mod, "_rec_api", fake_rec_api)
+
+    slots = rec_api_mod.fetch_rec_my_reservations("jwt")
+    assert [(s["time"], s["court"], s["booking_id"]) for s in slots] == [
+        ("8:00 AM", "4", "bk-1"), ("9:00 AM", "4", "bk-1"),
+    ]

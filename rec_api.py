@@ -255,6 +255,25 @@ def _extract_my_reservations_from_rec_bookings(page: dict) -> list[dict]:
     )
 
 
+def _merge_booking_detail_reservations(page: dict, jwt: str) -> None:
+    """The bookings list returns one reservation per booking; multi-hour bookings only list every hour in the detail."""
+    included = page.get("included")
+    if not isinstance(included, dict):
+        return
+    for booking in page.get("data", []) or []:
+        if not isinstance(booking, dict) or booking.get("status") != "confirmed" or booking.get("timeStatus") != "future":
+            continue
+        status, body = _rec_api(f"https://api.rec.us/v1/bookings/{booking.get('id')}", jwt=jwt)
+        detail = body.get("included") if status == 200 and isinstance(body, dict) else None
+        if not isinstance(detail, dict):
+            continue
+        known = {r.get("id") for r in included.setdefault("reservations", [])}
+        included["reservations"].extend(r for r in detail.get("reservations", []) if r.get("id") not in known)
+        known_sites = {s.get("id") for s in included.setdefault("sites", [])}
+        included["sites"].extend(s for s in detail.get("sites", []) if s.get("id") not in known_sites)
+        included.setdefault("reservationSiteIds", {}).update(detail.get("reservationSiteIds") or {})
+
+
 def fetch_rec_my_reservations(
     jwt: str | None = None,
     *,
@@ -272,6 +291,7 @@ def fetch_rec_my_reservations(
             f"https://api.rec.us/v1/users/{user_id}/bookings?{query}",
             jwt=jwt,
         )
+        _merge_booking_detail_reservations(page, jwt)
         all_slots.extend(_extract_my_reservations_from_rec_bookings(page))
         pg = ((page.get("meta") or {}).get("pg") or {}) if isinstance(page, dict) else {}
         total = int(pg.get("totalResults") or len(page.get("data", []) or []))
