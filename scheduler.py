@@ -1299,6 +1299,9 @@ def _run_queue_work(message: dict) -> None:
     elif kind == "calendar_event":
         from calendar_sync import handle_calendar_event_work
         handle_calendar_event_work(message.get("slot") or {}, str(message.get("action") or "create"))
+    elif kind == "booking_screenshots":
+        from booking_screenshots import run_booking_screenshots_work
+        run_booking_screenshots_work()
     elif kind == "weekend_late_relay":
         _run_weekend_late_relay(
             str(message.get("date") or ""),

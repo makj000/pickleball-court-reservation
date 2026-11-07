@@ -8,7 +8,7 @@ from playwright.async_api import TimeoutError as PwTimeout, async_playwright
 
 from browser import _browser_args, _user_agent
 from config import STATE_BUCKET
-from rec_api import _configured_rec_accounts
+from rec_api import _configured_rec_accounts, sync_rec_my_reservations
 from state import RESERVATION_ARTIFACT_PREFIX, RESERVATION_CONFIRMATION_IMAGE_FIELDS, load_state, save_state
 
 BOOKING_URL = "https://www.rec.us/app/bookings/{booking_id}"
@@ -82,22 +82,41 @@ def attach_screenshot(state: dict, booking_id: str, url: str) -> int:
     return attached
 
 
-async def backfill_screenshots(account_index: int | None = None, redo: bool = False) -> dict[str, str]:
+async def backfill_screenshots(
+    account_index: int | None = None, redo: bool = False, limit: int | None = None,
+) -> dict[str, str]:
     accounts = {int(a["index"]): a for a in _configured_rec_accounts()}
-    state = load_state()
     done: dict[str, str] = {}
-    for booking_id, info in bookings_needing_screenshot(state, redo=redo).items():
+    for booking_id, info in bookings_needing_screenshot(load_state(), redo=redo).items():
+        if limit is not None and len(done) >= limit:
+            break
         if account_index is not None and info["account_index"] != account_index:
             continue
         account = accounts.get(int(info["account_index"]))
         if not account:
             continue
-        image = await capture_booking_screenshot(account, booking_id)
-        url = upload_booking_screenshot(booking_id, info["date"], image)
+        try:
+            image = await capture_booking_screenshot(account, booking_id)
+            url = upload_booking_screenshot(booking_id, info["date"], image)
+        except Exception as exc:
+            print(f"Booking screenshot failed for {booking_id}: {exc}")
+            continue
+        state = load_state()
         attach_screenshot(state, booking_id, url)
         save_state(state)
         done[booking_id] = url
     return done
+
+
+def run_booking_screenshots_work(limit: int = 6) -> None:
+    state = load_state()
+    sync_rec_my_reservations(state)
+    save_state(state)
+    if not bookings_needing_screenshot(state):
+        print("Booking screenshots: nothing to capture.")
+        return
+    done = asyncio.run(backfill_screenshots(limit=limit))
+    print(f"Booking screenshots: captured {len(done)}.")
 
 
 if __name__ == "__main__":

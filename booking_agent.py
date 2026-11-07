@@ -20,7 +20,7 @@ import holidays
 from config import PT, REPORT_EMAIL, SLOT_TIMES, WEEKEND_TARGET_TIMES
 from notify import send_report_email, send_telegram
 from state import (
-    _is_weekend_target_prefilled, _set_weekend_target_defaults,
+    _enqueue_work, _is_weekend_target_prefilled, _set_weekend_target_defaults,
     _weekend_target_checked_times, _weekend_target_watched_times,
     load_state, save_state,
 )
@@ -411,6 +411,9 @@ def run_agent(phase: str) -> bool:
         return True
 
     now_pt = datetime.now(tz=PT)
+
+    if phase == "report":
+        _enqueue_work("booking_screenshots")
 
     if phase == "prep":
         reminder = _weekday_holiday_reminder(now_pt.date())

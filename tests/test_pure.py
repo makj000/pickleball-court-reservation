@@ -2489,3 +2489,51 @@ def test_bookings_needing_screenshot_dedups_hours_and_skips_imaged_and_past():
 
     assert bs.attach_screenshot(state, "bk-1", "https://x/new.jpg") == 2
     assert bs.bookings_needing_screenshot(state, today=date(2026, 11, 6)) == {}
+
+
+def test_report_phase_queues_booking_screenshots(monkeypatch):
+    import booking_agent as booking_agent_mod
+    from config import PT
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = datetime(2026, 6, 8, 8, 30, 0, tzinfo=PT)
+            return value.astimezone(tz) if tz is not None else value
+
+    queued = []
+    monkeypatch.setattr(booking_agent_mod, "datetime", FixedDateTime)
+    monkeypatch.setattr(booking_agent_mod, "load_state", lambda: {"app_booking_log": []})
+    monkeypatch.setattr(booking_agent_mod, "send_telegram", lambda text: None)
+    monkeypatch.setattr(booking_agent_mod, "_enqueue_work", lambda kind, *a, **k: queued.append(kind) or True)
+
+    assert booking_agent_mod.run_agent("report") is True
+    assert queued == ["booking_screenshots"]
+
+
+def test_backfill_screenshots_skips_failed_booking_and_respects_limit(monkeypatch):
+    import asyncio
+    import booking_screenshots as bs
+
+    state = {"my_reservations": [
+        {"date": "2099-01-01", "time": "8:00 AM", "court": "4", "booking_id": "bk-bad", "account_index": 1},
+        {"date": "2099-01-02", "time": "8:00 AM", "court": "4", "booking_id": "bk-1", "account_index": 1},
+        {"date": "2099-01-03", "time": "8:00 AM", "court": "4", "booking_id": "bk-2", "account_index": 1},
+    ]}
+    saved = []
+
+    async def fake_capture(account, booking_id):
+        if booking_id == "bk-bad":
+            raise RuntimeError("login failed")
+        return b"jpg"
+
+    monkeypatch.setattr(bs, "_configured_rec_accounts", lambda: [{"index": 1, "email": "e", "password": "p"}])
+    monkeypatch.setattr(bs, "load_state", lambda: state)
+    monkeypatch.setattr(bs, "save_state", lambda s: saved.append(1))
+    monkeypatch.setattr(bs, "capture_booking_screenshot", fake_capture)
+    monkeypatch.setattr(bs, "upload_booking_screenshot", lambda b, d, img: f"https://x/{b}.jpg")
+
+    done = asyncio.run(bs.backfill_screenshots(limit=1))
+    assert list(done) == ["bk-1"]
+    assert len(saved) == 1
+    assert state["my_reservations"][1]["confirmation_invoice_screenshot_url"] == "https://x/bk-1.jpg"
