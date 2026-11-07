@@ -2471,3 +2471,21 @@ def test_fetch_my_reservations_includes_every_hour_of_a_multi_hour_booking(monke
     assert [(s["time"], s["court"], s["booking_id"]) for s in slots] == [
         ("8:00 AM", "4", "bk-1"), ("9:00 AM", "4", "bk-1"),
     ]
+
+
+def test_bookings_needing_screenshot_dedups_hours_and_skips_imaged_and_past():
+    import booking_screenshots as bs
+
+    state = {"my_reservations": [
+        {"date": "2026-11-11", "time": "8:00 AM", "court": "4", "booking_id": "bk-1", "account_index": 1},
+        {"date": "2026-11-11", "time": "9:00 AM", "court": "4", "booking_id": "bk-1", "account_index": 1},
+        {"date": "2026-11-11", "time": "8:00 AM", "court": "5", "booking_id": "bk-2", "account_index": 2,
+         "confirmation_invoice_screenshot_url": "https://x/y.jpg"},
+        {"date": "2026-11-01", "time": "8:00 AM", "court": "6", "booking_id": "bk-3", "account_index": 1},
+        {"date": "2026-11-12", "time": "8:00 AM", "court": "6", "booking_id": "bk-4"},
+    ]}
+    needed = bs.bookings_needing_screenshot(state, today=date(2026, 11, 6))
+    assert needed == {"bk-1": {"date": "2026-11-11", "account_index": 1, "has_image": False}}
+
+    assert bs.attach_screenshot(state, "bk-1", "https://x/new.jpg") == 2
+    assert bs.bookings_needing_screenshot(state, today=date(2026, 11, 6)) == {}

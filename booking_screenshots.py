@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import date
+
+import boto3
+from playwright.async_api import TimeoutError as PwTimeout, async_playwright
+
+from browser import _browser_args, _user_agent
+from config import STATE_BUCKET
+from rec_api import _configured_rec_accounts
+from state import RESERVATION_ARTIFACT_PREFIX, RESERVATION_CONFIRMATION_IMAGE_FIELDS, load_state, save_state
+
+BOOKING_URL = "https://www.rec.us/app/bookings/{booking_id}"
+
+
+def bookings_needing_screenshot(state: dict, today: date | None = None, redo: bool = False) -> dict[str, dict]:
+    """Upcoming bookings (one entry per booking_id) that have no confirmation image on any of their hours."""
+    today_str = (today or date.today()).isoformat()
+    by_booking: dict[str, dict] = {}
+    for slot in state.get("my_reservations") or []:
+        booking_id = slot.get("booking_id")
+        if not booking_id or slot.get("date", "") < today_str or not slot.get("account_index"):
+            continue
+        entry = by_booking.setdefault(booking_id, {
+            "date": slot["date"], "account_index": slot["account_index"], "has_image": False,
+        })
+        entry["date"] = min(entry["date"], slot["date"])
+        if any(slot.get(f) for f in RESERVATION_CONFIRMATION_IMAGE_FIELDS):
+            entry["has_image"] = True
+    return {b: e for b, e in by_booking.items() if redo or not e["has_image"]}
+
+
+async def _dismiss_cookie_banner(page) -> None:
+    deny = page.get_by_role("button", name="Deny Non-Essential")
+    if await deny.count():
+        await deny.click(timeout=3_000)
+        await page.wait_for_timeout(1_500)
+
+
+async def capture_booking_screenshot(account: dict, booking_id: str) -> bytes:
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True, args=_browser_args())
+        try:
+            context = await browser.new_context(viewport={"width": 1280, "height": 900}, user_agent=_user_agent())
+            page = await context.new_page()
+            await page.goto(BOOKING_URL.format(booking_id=booking_id), wait_until="domcontentloaded", timeout=60_000)
+            await _dismiss_cookie_banner(page)
+            await page.get_by_role("button", name="Log in").first.click(timeout=30_000)
+            await page.locator("input[name=email]").fill(str(account["email"]))
+            await page.locator("input[name=password]").fill(str(account["password"]))
+            await page.locator("input[name=password]").press("Enter")
+            await page.get_by_text("Billing summary").wait_for(timeout=30_000)
+            try:
+                await page.wait_for_load_state("networkidle", timeout=5_000)
+            except PwTimeout:
+                pass
+            if await page.get_by_role("tab").count() >= 2:
+                await page.get_by_role("tab").nth(1).click(timeout=10_000)
+                await page.get_by_text("Reservation schedule").wait_for(timeout=10_000)
+            await page.wait_for_timeout(2_000)
+            await _dismiss_cookie_banner(page)
+            return await page.screenshot(type="jpeg", quality=85)
+        finally:
+            await browser.close()
+
+
+def upload_booking_screenshot(booking_id: str, first_date: str, image: bytes) -> str:
+    key = f"{RESERVATION_ARTIFACT_PREFIX}{first_date}-{booking_id}-invoice.jpg"
+    boto3.client("s3", region_name="us-west-2").put_object(
+        Bucket=STATE_BUCKET, Key=key, Body=image, ContentType="image/jpeg",
+    )
+    return f"https://{STATE_BUCKET}.s3.us-west-2.amazonaws.com/{key}"
+
+
+def attach_screenshot(state: dict, booking_id: str, url: str) -> int:
+    attached = 0
+    for slot in state.get("my_reservations") or []:
+        if slot.get("booking_id") == booking_id:
+            slot["confirmation_invoice_screenshot_url"] = url
+            attached += 1
+    return attached
+
+
+async def backfill_screenshots(account_index: int | None = None, redo: bool = False) -> dict[str, str]:
+    accounts = {int(a["index"]): a for a in _configured_rec_accounts()}
+    state = load_state()
+    done: dict[str, str] = {}
+    for booking_id, info in bookings_needing_screenshot(state, redo=redo).items():
+        if account_index is not None and info["account_index"] != account_index:
+            continue
+        account = accounts.get(int(info["account_index"]))
+        if not account:
+            continue
+        image = await capture_booking_screenshot(account, booking_id)
+        url = upload_booking_screenshot(booking_id, info["date"], image)
+        attach_screenshot(state, booking_id, url)
+        save_state(state)
+        done[booking_id] = url
+    return done
+
+
+if __name__ == "__main__":
+    import sys
+
+    args = [a for a in sys.argv[1:] if a != "--redo"]
+    only = int(args[0]) if args else None
+    for booking_id, url in asyncio.run(backfill_screenshots(only, redo="--redo" in sys.argv)).items():
+        print(booking_id, url)
