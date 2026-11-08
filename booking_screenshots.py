@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import date
 
 import boto3
@@ -8,6 +9,7 @@ from playwright.async_api import TimeoutError as PwTimeout, async_playwright
 
 from browser import _browser_args, _user_agent
 from config import STATE_BUCKET
+from notify import send_telegram
 from rec_api import _configured_rec_accounts, sync_rec_my_reservations
 from state import RESERVATION_ARTIFACT_PREFIX, RESERVATION_CONFIRMATION_IMAGE_FIELDS, load_state, save_state
 
@@ -20,7 +22,7 @@ def bookings_needing_screenshot(state: dict, today: date | None = None, redo: bo
     by_booking: dict[str, dict] = {}
     for slot in state.get("my_reservations") or []:
         booking_id = slot.get("booking_id")
-        if not booking_id or slot.get("date", "") < today_str or not slot.get("account_index"):
+        if not booking_id or slot.get("date", "") < today_str or slot.get("account_index") is None:
             continue
         entry = by_booking.setdefault(booking_id, {
             "date": slot["date"], "account_index": slot["account_index"], "has_image": False,
@@ -84,6 +86,7 @@ def attach_screenshot(state: dict, booking_id: str, url: str) -> int:
 
 async def backfill_screenshots(
     account_index: int | None = None, redo: bool = False, limit: int | None = None,
+    failed: list[str] | None = None, deadline: float | None = None,
 ) -> dict[str, str]:
     accounts = {int(a["index"]): a for a in _configured_rec_accounts()}
     done: dict[str, str] = {}
@@ -92,14 +95,20 @@ async def backfill_screenshots(
             break
         if account_index is not None and info["account_index"] != account_index:
             continue
+        if deadline is not None and time.monotonic() > deadline:
+            break
         account = accounts.get(int(info["account_index"]))
         if not account:
+            if failed is not None:
+                failed.append(booking_id)
             continue
         try:
             image = await capture_booking_screenshot(account, booking_id)
             url = upload_booking_screenshot(booking_id, info["date"], image)
         except Exception as exc:
             print(f"Booking screenshot failed for {booking_id}: {exc}")
+            if failed is not None:
+                failed.append(booking_id)
             continue
         state = load_state()
         attach_screenshot(state, booking_id, url)
@@ -108,15 +117,33 @@ async def backfill_screenshots(
     return done
 
 
+# Worst case per booking is ~150s of Playwright timeouts; starting new work only before this budget
+# keeps the run under the 900s Lambda timeout.
+_START_BUDGET_SECONDS = 600
+
+
 def run_booking_screenshots_work(limit: int = 6) -> None:
     state = load_state()
     sync_rec_my_reservations(state)
     save_state(state)
-    if not bookings_needing_screenshot(state):
+    needed = bookings_needing_screenshot(state)
+    if not needed:
         print("Booking screenshots: nothing to capture.")
         return
-    done = asyncio.run(backfill_screenshots(limit=limit))
+    failed: list[str] = []
+    done = asyncio.run(backfill_screenshots(
+        limit=limit, failed=failed, deadline=time.monotonic() + _START_BUDGET_SECONDS,
+    ))
     print(f"Booking screenshots: captured {len(done)}.")
+    missed = [b for b in list(needed)[:limit] if b not in done]
+    if missed:
+        try:
+            send_telegram(
+                f"Booking screenshots: captured {len(done)} of {min(len(needed), limit)}; "
+                f"missing {', '.join(missed)}. See CloudWatch logs for the cause."
+            )
+        except Exception as exc:
+            print(f"Booking screenshots alert failed: {exc}")
 
 
 if __name__ == "__main__":

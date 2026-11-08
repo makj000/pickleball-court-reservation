@@ -413,7 +413,10 @@ def run_agent(phase: str) -> bool:
     now_pt = datetime.now(tz=PT)
 
     if phase == "report":
-        _enqueue_work("booking_screenshots")
+        try:
+            _enqueue_work("booking_screenshots")
+        except Exception as exc:
+            print(f"Could not queue booking screenshots: {exc}")
 
     if phase == "prep":
         reminder = _weekday_holiday_reminder(now_pt.date())

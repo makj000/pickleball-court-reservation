@@ -8,7 +8,7 @@ from config import (
 from state import (
     _auto_book_slot_is_too_close, _has_future_watched_slots, _load_telegram_usage,
     _normalize_court_number, _normalize_slot_records, _normalize_time_availability,
-    _utc_now_iso, RESERVATION_CONFIRMATION_IMAGE_FIELDS, load_state, save_state,
+    _utc_now_iso, RESERVATION_CONFIRMATION_IMAGE_FIELDS, load_state, presign_reservation_artifacts, save_state,
 )
 from http_utils import get_body
 from rec_api import _configured_rec_accounts, _firebase_login, _get_cached_jwt, _cache_jwt, cancel_booking_api, sync_rec_my_reservations
@@ -27,7 +27,7 @@ def handle_state(event) -> dict:
 
     watched_set   = {(s["date"], s["time"], s["court"]) for s in state.get("watched_slots", [])}
     mine_by_slot: dict[tuple[str, str, str], list[dict]] = {}
-    for reservation in state.get("my_reservations", []) or []:
+    for reservation in presign_reservation_artifacts(state.get("my_reservations", []) or []):
         key = (reservation["date"], reservation["time"], reservation["court"])
         account_index = reservation.get("account_index")
         account_email = reservation.get("account_email")
@@ -188,7 +188,7 @@ def handle_cancel_reservation(event) -> dict:
             "slot": reservation,
             "rec_response": rec_body,
             "transaction_log": transaction_log,
-            "my_reservations": state.get("my_reservations", []),
+            "my_reservations": presign_reservation_artifacts(state.get("my_reservations", [])),
             "synced_at": state.get("my_reservations_synced_at"),
         }),
     }
@@ -284,7 +284,7 @@ def handle_my_reservations_refresh(event) -> dict:
         "body": json.dumps({
             "ok": True,
             "mine": len(slots),
-            "slots": slots,
+            "slots": presign_reservation_artifacts(slots),
             "synced_at": state["my_reservations_synced_at"],
         }),
     }

@@ -169,11 +169,13 @@ RESERVATION_CONFIRMATION_IMAGE_FIELDS = (
     "confirmation_screenshot_url",
 )
 
-RESERVATION_ARTIFACT_PREFIX = "img/reservation-artifacts/"
+PUBLIC_RESERVATION_ARTIFACT_PREFIX = "img/reservation-artifacts/"
+RESERVATION_ARTIFACT_PREFIX = "reservation-artifacts/"
 RESERVATION_ARTIFACT_PREFIXES = (
+    PUBLIC_RESERVATION_ARTIFACT_PREFIX,
     RESERVATION_ARTIFACT_PREFIX,
-    "reservation-artifacts/",
 )
+ARTIFACT_URL_TTL_SECONDS = 3600
 
 
 def _reservation_artifact_s3_key(value: str | None) -> str | None:
@@ -193,6 +195,23 @@ def _reservation_artifact_s3_key(value: str | None) -> str | None:
             if key.startswith(RESERVATION_ARTIFACT_PREFIXES):
                 return key
     return None
+
+
+def presign_reservation_artifacts(reservations: list[dict]) -> list[dict]:
+    """Return copies whose private artifact URLs are replaced by short-lived presigned URLs."""
+    s3 = None
+    signed: list[dict] = []
+    for reservation in reservations:
+        updates = {}
+        for field in RESERVATION_CONFIRMATION_IMAGE_FIELDS:
+            key = _reservation_artifact_s3_key(reservation.get(field))
+            if key and key.startswith(RESERVATION_ARTIFACT_PREFIX):
+                s3 = s3 or boto3.client("s3", region_name="us-west-2")
+                updates[field] = s3.generate_presigned_url(
+                    "get_object", Params={"Bucket": STATE_BUCKET, "Key": key}, ExpiresIn=ARTIFACT_URL_TTL_SECONDS,
+                )
+        signed.append({**reservation, **updates} if updates else reservation)
+    return signed
 
 
 def _strip_expired_reservation_artifacts(reservations: list[dict], *, today: date | None = None) -> list[dict]:

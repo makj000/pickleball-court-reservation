@@ -2537,3 +2537,81 @@ def test_backfill_screenshots_skips_failed_booking_and_respects_limit(monkeypatc
     assert list(done) == ["bk-1"]
     assert len(saved) == 1
     assert state["my_reservations"][1]["confirmation_invoice_screenshot_url"] == "https://x/bk-1.jpg"
+
+
+def test_presign_reservation_artifacts_only_signs_private_prefix(monkeypatch):
+    import state as state_mod
+
+    monkeypatch.setattr(state_mod, "STATE_BUCKET", "pickleball-monitor-kma")
+
+    class FakeS3:
+        def generate_presigned_url(self, op, Params, ExpiresIn):
+            return f"signed://{Params['Key']}?ttl={ExpiresIn}"
+
+    monkeypatch.setattr(state_mod.boto3, "client", lambda *a, **k: FakeS3())
+    base = "https://pickleball-monitor-kma.s3.us-west-2.amazonaws.com/"
+    reservations = [
+        {"date": "2099-01-01", "confirmation_invoice_screenshot_url": base + "reservation-artifacts/a-invoice.jpg"},
+        {"date": "2099-01-02", "confirmation_invoice_screenshot_url": base + "img/reservation-artifacts/old.jpg"},
+        {"date": "2099-01-03"},
+    ]
+    signed = state_mod.presign_reservation_artifacts(reservations)
+    assert signed[0]["confirmation_invoice_screenshot_url"] == "signed://reservation-artifacts/a-invoice.jpg?ttl=3600"
+    assert signed[1] == reservations[1]
+    assert signed[2] == reservations[2]
+    assert reservations[0]["confirmation_invoice_screenshot_url"].startswith("https://")
+
+
+def test_booking_screenshots_use_private_prefix_and_accept_account_index_zero():
+    import booking_screenshots as bs
+    from state import PUBLIC_RESERVATION_ARTIFACT_PREFIX
+
+    assert not bs.RESERVATION_ARTIFACT_PREFIX.startswith("img/")
+    assert not PUBLIC_RESERVATION_ARTIFACT_PREFIX == bs.RESERVATION_ARTIFACT_PREFIX
+    state = {"my_reservations": [
+        {"date": "2026-11-11", "time": "8:00 AM", "court": "4", "booking_id": "bk-0", "account_index": 0},
+    ]}
+    assert "bk-0" in bs.bookings_needing_screenshot(state, today=date(2026, 11, 6))
+
+
+def test_report_phase_survives_enqueue_failure(monkeypatch):
+    import booking_agent as booking_agent_mod
+    from config import PT
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = datetime(2026, 6, 8, 8, 30, 0, tzinfo=PT)
+            return value.astimezone(tz) if tz is not None else value
+
+    def boom(*a, **k):
+        raise RuntimeError("sqs down")
+
+    monkeypatch.setattr(booking_agent_mod, "datetime", FixedDateTime)
+    monkeypatch.setattr(booking_agent_mod, "load_state", lambda: {"app_booking_log": []})
+    monkeypatch.setattr(booking_agent_mod, "send_telegram", lambda text: None)
+    monkeypatch.setattr(booking_agent_mod, "_enqueue_work", boom)
+
+    assert booking_agent_mod.run_agent("report") is True
+
+
+def test_screenshot_run_alerts_when_capture_fails(monkeypatch):
+    import booking_screenshots as bs
+
+    state = {"my_reservations": [
+        {"date": "2099-01-01", "time": "8:00 AM", "court": "4", "booking_id": "bk-bad", "account_index": 1},
+    ]}
+    sent = []
+
+    async def fake_backfill(**kwargs):
+        kwargs["failed"].append("bk-bad")
+        return {}
+
+    monkeypatch.setattr(bs, "load_state", lambda: state)
+    monkeypatch.setattr(bs, "save_state", lambda s: None)
+    monkeypatch.setattr(bs, "sync_rec_my_reservations", lambda s: None)
+    monkeypatch.setattr(bs, "backfill_screenshots", fake_backfill)
+    monkeypatch.setattr(bs, "send_telegram", lambda text: sent.append(text))
+
+    bs.run_booking_screenshots_work()
+    assert len(sent) == 1 and "bk-bad" in sent[0]
