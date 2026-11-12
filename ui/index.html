@@ -1042,7 +1042,7 @@
     <div class="day-shots-body" id="day-shots-body"></div>
     <div class="day-shots-actions">
       <button class="btn" type="button" onclick="closeDayShots()">Close</button>
-      <button class="btn" id="btn-day-shots-download" type="button" onclick="downloadDayShots()">Download all (zip)</button>
+      <button class="btn" id="btn-day-shots-download" type="button" onclick="downloadDayShots()">Download all (PDF)</button>
     </div>
   </div>
 </div>
@@ -1465,7 +1465,7 @@ let _cancelStartedAt = null;
 // ── Browser notification dedup ────────────────────────────────────────────────
 const _notifiedKeys = new Set();
 const _apiLogs = [];
-const UI_VERSION = '1.5.0';
+const UI_VERSION = '1.5.1';
 
 function renderVersionInfo() {
   const uiEl = document.getElementById('ui-version');
@@ -1488,6 +1488,9 @@ function syncFrequencySelect() {
 // ── Init ──────────────────────────────────────────────────────────────────────
 window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('auth-form').addEventListener('submit', onAuthSubmit);
+  document.getElementById('day-shots-modal').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeDayShots();
+  });
   initLogResizer();
   renderVersionInfo();
   renderScanButton();
@@ -1501,6 +1504,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   closeReservationPopover();
   closeCancelModal();
+  closeDayShots();
   dismissOperationLogs();
   const authModal = document.getElementById('auth-modal');
   if (!authModal.classList.contains('show')) return;
@@ -3034,7 +3038,7 @@ async function downloadDayShots() {
     const href = URL.createObjectURL(await r.blob());
     const a = document.createElement('a');
     a.href = href;
-    a.download = 'pickleball-bookings-' + _dayShotsDate + '.zip';
+    a.download = 'pickleball-bookings-' + _dayShotsDate + '.pdf';
     document.body.appendChild(a);
     a.click();
     a.remove();

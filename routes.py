@@ -1,8 +1,6 @@
 import base64
-import io
 import json
 import re
-import zipfile
 from datetime import date, timedelta
 
 import boto3
@@ -17,6 +15,7 @@ from state import (
     _utc_now_iso, RESERVATION_CONFIRMATION_IMAGE_FIELDS, load_state, presign_reservation_artifacts, save_state,
 )
 from http_utils import get_body
+from pdf_util import jpegs_to_pdf
 from rec_api import _configured_rec_accounts, _firebase_login, _get_cached_jwt, _cache_jwt, cancel_booking_api, sync_rec_my_reservations
 from scheduler import (
     ALLOWED_SCAN_INTERVALS, _auto_book_time_map, _clear_queued_scheduled_probe,
@@ -271,48 +270,43 @@ def handle_friend_reservations(event) -> dict:
     return {"statusCode": 200, "headers": CORS_HEADERS, "body": json.dumps({"ok": True, "friend": len(state['friend_reservations'])})}
 
 
-def day_screenshot_files(reservations: list[dict], date_str: str) -> list[tuple[str, str]]:
-    """One (zip filename, S3 key) per booking on date_str that has a stored confirmation image."""
+def day_screenshot_keys(reservations: list[dict], date_str: str) -> list[str]:
+    """One S3 key per booking on date_str that has a stored JPEG confirmation image."""
     seen: set[str] = set()
-    files: list[tuple[str, str]] = []
+    keys: list[str] = []
     for reservation in reservations:
         if reservation.get("date") != date_str:
             continue
         key = next((
             k for k in (_reservation_artifact_s3_key(reservation.get(f)) for f in RESERVATION_CONFIRMATION_IMAGE_FIELDS)
-            if k
+            if k and k.lower().endswith((".jpg", ".jpeg"))
         ), None)
         dedupe_id = reservation.get("booking_id") or key
         if not key or dedupe_id in seen:
             continue
         seen.add(dedupe_id)
-        time_slug = re.sub(r"[^0-9A-Za-z]", "", str(reservation.get("time") or ""))
-        ext = key.rsplit(".", 1)[-1] if "." in key else "jpg"
-        files.append((f"{date_str}-{time_slug}-court{reservation.get('court')}-{len(files) + 1}.{ext}", key))
-    return files
+        keys.append(key)
+    return keys
 
 
-def handle_booking_screenshots_zip(event) -> dict:
+def handle_booking_screenshots_pdf(event) -> dict:
     date_str = ((event.get("queryStringParameters") or {}).get("date") or "").strip()
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_str):
         return {"statusCode": 400, "headers": CORS_HEADERS, "body": json.dumps({"error": "date=YYYY-MM-DD is required"})}
-    files = day_screenshot_files(load_state().get("my_reservations") or [], date_str)
-    if not files:
+    keys = day_screenshot_keys(load_state().get("my_reservations") or [], date_str)
+    if not keys:
         return {"statusCode": 404, "headers": CORS_HEADERS, "body": json.dumps({"error": f"No screenshots stored for {date_str}"})}
     s3 = boto3.client("s3", region_name="us-west-2")
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
-        for name, key in files:
-            archive.writestr(name, s3.get_object(Bucket=STATE_BUCKET, Key=key)["Body"].read())
+    pdf = jpegs_to_pdf([s3.get_object(Bucket=STATE_BUCKET, Key=key)["Body"].read() for key in keys])
     return {
         "statusCode": 200,
         "headers": {
             **CORS_HEADERS,
-            "Content-Type": "application/zip",
-            "Content-Disposition": f'attachment; filename="pickleball-bookings-{date_str}.zip"',
+            "Content-Type": "application/pdf",
+            "Content-Disposition": f'attachment; filename="pickleball-bookings-{date_str}.pdf"',
         },
         "isBase64Encoded": True,
-        "body": base64.b64encode(buffer.getvalue()).decode("ascii"),
+        "body": base64.b64encode(pdf).decode("ascii"),
     }
 
 
