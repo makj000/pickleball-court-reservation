@@ -1,13 +1,19 @@
+import base64
+import io
 import json
+import re
+import zipfile
 from datetime import date, timedelta
+
+import boto3
 
 from config import (
     APP_VERSION, AUTO_BOOKING_DISABLED_MESSAGE, AUTO_BOOKING_ENABLED, CORS_HEADERS,
-    COURT_PREFERENCE, LOOKAHEAD_DAYS, SLOT_TIMES,
+    COURT_PREFERENCE, LOOKAHEAD_DAYS, SLOT_TIMES, STATE_BUCKET,
 )
 from state import (
     _auto_book_slot_is_too_close, _has_future_watched_slots, _load_telegram_usage,
-    _normalize_court_number, _normalize_slot_records, _normalize_time_availability,
+    _normalize_court_number, _normalize_slot_records, _reservation_artifact_s3_key, _normalize_time_availability,
     _utc_now_iso, RESERVATION_CONFIRMATION_IMAGE_FIELDS, load_state, presign_reservation_artifacts, save_state,
 )
 from http_utils import get_body
@@ -263,6 +269,51 @@ def handle_friend_reservations(event) -> dict:
     state["friend_reservations_updated_at"] = _utc_now_iso()
     save_state(state)
     return {"statusCode": 200, "headers": CORS_HEADERS, "body": json.dumps({"ok": True, "friend": len(state['friend_reservations'])})}
+
+
+def day_screenshot_files(reservations: list[dict], date_str: str) -> list[tuple[str, str]]:
+    """One (zip filename, S3 key) per booking on date_str that has a stored confirmation image."""
+    seen: set[str] = set()
+    files: list[tuple[str, str]] = []
+    for reservation in reservations:
+        if reservation.get("date") != date_str:
+            continue
+        key = next((
+            k for k in (_reservation_artifact_s3_key(reservation.get(f)) for f in RESERVATION_CONFIRMATION_IMAGE_FIELDS)
+            if k
+        ), None)
+        dedupe_id = reservation.get("booking_id") or key
+        if not key or dedupe_id in seen:
+            continue
+        seen.add(dedupe_id)
+        time_slug = re.sub(r"[^0-9A-Za-z]", "", str(reservation.get("time") or ""))
+        ext = key.rsplit(".", 1)[-1] if "." in key else "jpg"
+        files.append((f"{date_str}-{time_slug}-court{reservation.get('court')}-{len(files) + 1}.{ext}", key))
+    return files
+
+
+def handle_booking_screenshots_zip(event) -> dict:
+    date_str = ((event.get("queryStringParameters") or {}).get("date") or "").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_str):
+        return {"statusCode": 400, "headers": CORS_HEADERS, "body": json.dumps({"error": "date=YYYY-MM-DD is required"})}
+    files = day_screenshot_files(load_state().get("my_reservations") or [], date_str)
+    if not files:
+        return {"statusCode": 404, "headers": CORS_HEADERS, "body": json.dumps({"error": f"No screenshots stored for {date_str}"})}
+    s3 = boto3.client("s3", region_name="us-west-2")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
+        for name, key in files:
+            archive.writestr(name, s3.get_object(Bucket=STATE_BUCKET, Key=key)["Body"].read())
+    return {
+        "statusCode": 200,
+        "headers": {
+            **CORS_HEADERS,
+            "Content-Type": "application/zip",
+            "Content-Disposition": f'attachment; filename="pickleball-bookings-{date_str}.zip"',
+        },
+        "isBase64Encoded": True,
+        "body": base64.b64encode(buffer.getvalue()).decode("ascii"),
+    }
 
 
 def handle_my_reservations_refresh(event) -> dict:

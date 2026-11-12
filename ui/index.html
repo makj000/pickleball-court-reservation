@@ -788,6 +788,20 @@
       background: #fff;
     }
     .btn-danger:hover { background: #fef2f2; }
+    .day-shots-btn { margin-left: 6px; font-size: 0.6rem; padding: 1px 6px; border: 1px solid #9ca3af; border-radius: 4px; background: #fff; color: #374151; cursor: pointer; }
+    .day-shots-btn:hover { background: #f3f4f6; }
+    #day-shots-modal {
+      position: fixed; inset: 0; z-index: 230;
+      display: none; align-items: center; justify-content: center;
+      background: rgba(17, 24, 39, 0.62); padding: 20px;
+    }
+    #day-shots-modal.show { display: flex; }
+    .day-shots-card { width: min(760px, 100%); max-height: 90vh; display: flex; flex-direction: column; background: #fff; border-radius: 10px; padding: 16px; }
+    .day-shots-card h2 { font-size: 1.05rem; font-weight: 700; color: #111827; margin-bottom: 10px; }
+    .day-shots-body { overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+    .day-shots-body img { width: 100%; border: 1px solid #e5e7eb; border-radius: 6px; }
+    .day-shots-caption { font-size: 0.8rem; color: #4b5563; margin-bottom: 4px; }
+    .day-shots-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
     #cancel-modal {
       position: fixed; inset: 0; z-index: 220;
       display: none; align-items: center; justify-content: center;
@@ -1021,6 +1035,17 @@
 <div id="toast"></div>
 
 <div id="reservation-popover"></div>
+
+<div id="day-shots-modal">
+  <div class="day-shots-card">
+    <h2 id="day-shots-title">Bookings</h2>
+    <div class="day-shots-body" id="day-shots-body"></div>
+    <div class="day-shots-actions">
+      <button class="btn" type="button" onclick="closeDayShots()">Close</button>
+      <button class="btn" id="btn-day-shots-download" type="button" onclick="downloadDayShots()">Download all (zip)</button>
+    </div>
+  </div>
+</div>
 
 <div id="cancel-modal">
   <div class="cancel-card">
@@ -1440,7 +1465,7 @@ let _cancelStartedAt = null;
 // ── Browser notification dedup ────────────────────────────────────────────────
 const _notifiedKeys = new Set();
 const _apiLogs = [];
-const UI_VERSION = '1.4.9';
+const UI_VERSION = '1.5.0';
 
 function renderVersionInfo() {
   const uiEl = document.getElementById('ui-version');
@@ -2749,9 +2774,19 @@ function renderGrid() {
     const rightCell = document.createElement('div');
     rightCell.style.gridRow = String(row);
     rightCell.style.gridColumn = String(lastCol);
-    if (openedLabel) {
+    const dayBookings = dayBookingList(day);
+    if (openedLabel || dayBookings.length) {
       rightCell.className = 'row-label-avail-at' + (isWeekend ? ' weekend-detected' : '');
-      rightCell.textContent = openedLabel;
+      if (openedLabel) rightCell.appendChild(document.createTextNode(openedLabel));
+    }
+    if (dayBookings.length) {
+      const shotsBtn = document.createElement('button');
+      shotsBtn.type = 'button';
+      shotsBtn.className = 'day-shots-btn';
+      shotsBtn.textContent = 'Receipts';
+      shotsBtn.title = 'Show receipts for all bookings on ' + day.label;
+      shotsBtn.addEventListener('click', () => openDayShots(day.date, day.label, dayBookings));
+      rightCell.appendChild(shotsBtn);
     }
     grid.appendChild(rightCell);
 
@@ -2949,6 +2984,66 @@ function reservationConfirmationImageHtml(account) {
       ${safePdfUrl ? `<a class="btn" href="${escAttr(safePdfUrl)}" download>Download PDF</a>` : ''}
       <a class="btn" href="${escAttr(url)}" download="${escAttr(filename)}">Download screenshot</a>
     </div>`;
+}
+
+function dayBookingList(day) {
+  const seen = new Set();
+  const bookings = [];
+  for (const slot of day.slots) {
+    if (!slot.mine) continue;
+    for (const account of reservationAccounts(slot)) {
+      const id = account.booking_id || (slot.time + '|' + slot.court);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      bookings.push({ time: slot.time, court: slot.court, account });
+    }
+  }
+  return bookings;
+}
+
+let _dayShotsDate = '';
+
+function openDayShots(date, label, bookings) {
+  _dayShotsDate = date;
+  document.getElementById('day-shots-title').textContent = 'Bookings - ' + label;
+  const body = document.getElementById('day-shots-body');
+  body.innerHTML = bookings.map(b => {
+    const url = reservationConfirmationImageUrl(b.account);
+    const caption = `<div class="day-shots-caption">${escHtml(b.time)} Court ${escHtml(b.court)} - ${escHtml(cancelAccountLabel({ account: b.account }))}</div>`;
+    if (isSafeReservationImageUrl(url)) return `<div>${caption}<img src="${escAttr(url)}" alt="Receipt screenshot"></div>`;
+    const link = b.account.booking_id
+      ? ` <a href="https://www.rec.us/app/bookings/${encodeURIComponent(b.account.booking_id)}" target="_blank" rel="noopener noreferrer">View on rec.us</a>`
+      : '';
+    return `<div>${caption}<div class="day-shots-caption">No screenshot yet.${link}</div></div>`;
+  }).join('');
+  document.getElementById('day-shots-modal').classList.add('show');
+}
+
+function closeDayShots() {
+  document.getElementById('day-shots-modal').classList.remove('show');
+}
+
+async function downloadDayShots() {
+  const btn = document.getElementById('btn-day-shots-download');
+  btn.disabled = true;
+  try {
+    const r = await fetch(API_BASE + '/booking-screenshots?date=' + encodeURIComponent(_dayShotsDate), {
+      headers: { Authorization: 'Basic ' + requireAuthToken() },
+    });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || ('HTTP ' + r.status));
+    const href = URL.createObjectURL(await r.blob());
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = 'pickleball-bookings-' + _dayShotsDate + '.zip';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(href);
+  } catch (err) {
+    window.alert('Download failed: ' + err.message);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function createMineLabel(slot) {

@@ -2615,3 +2615,59 @@ def test_screenshot_run_alerts_when_capture_fails(monkeypatch):
 
     bs.run_booking_screenshots_work()
     assert len(sent) == 1 and "bk-bad" in sent[0]
+
+
+def test_day_screenshot_files_dedups_bookings_and_skips_other_days(monkeypatch):
+    import routes
+    import state as state_mod
+
+    monkeypatch.setattr(state_mod, "STATE_BUCKET", "pickleball-monitor-kma")
+    base = "https://pickleball-monitor-kma.s3.us-west-2.amazonaws.com/reservation-artifacts/"
+    reservations = [
+        {"date": "2026-11-21", "time": "8:00 AM", "court": "6", "booking_id": "bk-1",
+         "confirmation_invoice_screenshot_url": base + "a.jpg"},
+        {"date": "2026-11-21", "time": "9:00 AM", "court": "6", "booking_id": "bk-1",
+         "confirmation_invoice_screenshot_url": base + "a.jpg"},
+        {"date": "2026-11-21", "time": "10:00 AM", "court": "4", "booking_id": "bk-2",
+         "confirmation_invoice_screenshot_url": base + "b.jpg"},
+        {"date": "2026-11-21", "time": "8:00 AM", "court": "5", "booking_id": "bk-3"},
+        {"date": "2026-11-22", "time": "8:00 AM", "court": "6", "booking_id": "bk-4",
+         "confirmation_invoice_screenshot_url": base + "c.jpg"},
+    ]
+    assert routes.day_screenshot_files(reservations, "2026-11-21") == [
+        ("2026-11-21-800AM-court6-1.jpg", "reservation-artifacts/a.jpg"),
+        ("2026-11-21-1000AM-court4-2.jpg", "reservation-artifacts/b.jpg"),
+    ]
+
+
+def test_booking_screenshots_zip_handler(monkeypatch):
+    import base64
+    import io
+    import json
+    import zipfile
+    import routes
+
+    monkeypatch.setattr(routes, "load_state", lambda: {"my_reservations": [
+        {"date": "2026-11-21", "time": "8:00 AM", "court": "6", "booking_id": "bk-1",
+         "confirmation_invoice_screenshot_url":
+             "https://pickleball-monitor-kma.s3.us-west-2.amazonaws.com/reservation-artifacts/a.jpg"},
+    ]})
+    monkeypatch.setattr(routes, "STATE_BUCKET", "pickleball-monitor-kma")
+
+    import state as state_mod
+    monkeypatch.setattr(state_mod, "STATE_BUCKET", "pickleball-monitor-kma")
+
+    class FakeS3:
+        def get_object(self, Bucket, Key):
+            return {"Body": io.BytesIO(b"jpgbytes-" + Key.encode())}
+
+    monkeypatch.setattr(routes.boto3, "client", lambda *a, **k: FakeS3())
+
+    ok = routes.handle_booking_screenshots_zip({"queryStringParameters": {"date": "2026-11-21"}})
+    assert ok["statusCode"] == 200 and ok["isBase64Encoded"] is True
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(ok["body"]))) as archive:
+        assert archive.namelist() == ["2026-11-21-800AM-court6-1.jpg"]
+        assert archive.read(archive.namelist()[0]) == b"jpgbytes-reservation-artifacts/a.jpg"
+
+    assert routes.handle_booking_screenshots_zip({"queryStringParameters": {"date": "2026-11-22"}})["statusCode"] == 404
+    assert routes.handle_booking_screenshots_zip({"queryStringParameters": {"date": "bad"}})["statusCode"] == 400
