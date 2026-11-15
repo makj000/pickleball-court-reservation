@@ -290,12 +290,22 @@ def day_screenshot_keys(reservations: list[dict], date_str: str) -> list[str]:
 
 
 def handle_booking_screenshots_pdf(event) -> dict:
-    date_str = ((event.get("queryStringParameters") or {}).get("date") or "").strip()
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_str):
-        return {"statusCode": 400, "headers": CORS_HEADERS, "body": json.dumps({"error": "date=YYYY-MM-DD is required"})}
-    keys = day_screenshot_keys(load_state().get("my_reservations") or [], date_str)
+    params = event.get("queryStringParameters") or {}
+    dates = sorted(set(d.strip() for d in (params.get("dates") or params.get("date") or "").split(",")))
+    try:
+        if not 1 <= len(dates) <= 2:
+            raise ValueError("Expected one or two dates")
+        for date_str in dates:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_str):
+                raise ValueError("Invalid date format")
+            date.fromisoformat(date_str)
+    except ValueError:
+        return {"statusCode": 400, "headers": CORS_HEADERS, "body": json.dumps({"error": "Provide date=YYYY-MM-DD or dates=YYYY-MM-DD,YYYY-MM-DD"})}
+    reservations = load_state().get("my_reservations") or []
+    keys = [key for date_str in dates for key in day_screenshot_keys(reservations, date_str)]
+    date_label = "_".join(dates)
     if not keys:
-        return {"statusCode": 404, "headers": CORS_HEADERS, "body": json.dumps({"error": f"No screenshots stored for {date_str}"})}
+        return {"statusCode": 404, "headers": CORS_HEADERS, "body": json.dumps({"error": f"No screenshots stored for {', '.join(dates)}"})}
     s3 = boto3.client("s3", region_name="us-west-2")
     pdf = jpegs_to_pdf([s3.get_object(Bucket=STATE_BUCKET, Key=key)["Body"].read() for key in keys])
     return {
@@ -303,7 +313,7 @@ def handle_booking_screenshots_pdf(event) -> dict:
         "headers": {
             **CORS_HEADERS,
             "Content-Type": "application/pdf",
-            "Content-Disposition": f'attachment; filename="pickleball-bookings-{date_str}.pdf"',
+            "Content-Disposition": f'attachment; filename="pickleball-bookings-{date_label}.pdf"',
         },
         "isBase64Encoded": True,
         "body": base64.b64encode(pdf).decode("ascii"),

@@ -26,6 +26,10 @@ BOOKING_PAYMENT_ID_FIELDS = (
     "payment_intent_id",
 )
 
+_PENDING_CREDIT_RECONCILE_ATTEMPTS = 6
+_PENDING_CREDIT_RECONCILE_DELAY_SECONDS = 1.0
+_PENDING_CREDIT_RECONCILE_TIMEOUT_SECONDS = 2.0
+
 
 def _configured_rec_accounts() -> list[dict[str, str | int]]:
     accounts: list[dict[str, str | int]] = []
@@ -124,7 +128,7 @@ def _rec_booking_sessions(state: dict) -> list[dict[str, str | int]]:
     return sessions
 
 
-def _rec_api(url: str, method: str = "GET", body=None, jwt: str = "") -> tuple[int, dict]:
+def _rec_api(url: str, method: str = "GET", body=None, jwt: str = "", timeout: float = 15) -> tuple[int, dict]:
     from urllib.error import HTTPError
     data = json.dumps(body).encode() if body else None
     hdrs: dict[str, str] = {
@@ -136,7 +140,7 @@ def _rec_api(url: str, method: str = "GET", body=None, jwt: str = "") -> tuple[i
         hdrs["Authorization"] = "Bearer " + jwt
     req = Request(url, data=data, headers=hdrs, method=method)
     try:
-        with urlopen(req, timeout=15) as resp:
+        with urlopen(req, timeout=timeout) as resp:
             return resp.status, json.loads(resp.read())
     except HTTPError as e:
         raw = e.read() or b""
@@ -551,6 +555,60 @@ def _booking_payment_identifiers(transaction_log: dict) -> dict[str, str]:
     return {key: value for key, value in identifiers.items() if value}
 
 
+def _order_booking_id(order: dict, date_str: str, time_str: str, court: str) -> str | None:
+    expected_start = f"{date_str} {time_str}"
+    expected_site = f"Court {court} - Pickleball"
+    for item in order.get("items") or []:
+        details = item.get("details") or {}
+        timestamp_range = details.get("timestampRange") or []
+        sites = details.get("sites") or []
+        if (
+            timestamp_range
+            and timestamp_range[0] == expected_start
+            and any(site.get("name") == expected_site for site in sites)
+        ):
+            return details.get("bookingId")
+    return None
+
+
+def _reconcile_pending_credit_booking(jwt: str, booking_id: str, transaction_log: dict) -> bool:
+    url = f"https://api.rec.us/v1/bookings/{booking_id}"
+    attempts = []
+    for attempt_num in range(1, _PENDING_CREDIT_RECONCILE_ATTEMPTS + 1):
+        if attempt_num > 1:
+            time.sleep(_PENDING_CREDIT_RECONCILE_DELAY_SECONDS)
+        try:
+            status, body = _rec_api(
+                url,
+                jwt=jwt,
+                timeout=_PENDING_CREDIT_RECONCILE_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:
+            attempts.append({
+                "attempt": attempt_num,
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+            print(f"  Pending credit booking check {attempt_num} failed: {exc}")
+            continue
+        booking = ((body.get("data") or {}).get("booking") or {}) if isinstance(body, dict) else {}
+        booking_status = str(booking.get("status") or "").lower()
+        attempts.append({
+            "attempt": attempt_num,
+            "http_status": status,
+            "booking_status": booking_status,
+            "canceled_at": booking.get("canceledAt"),
+        })
+        transaction_log["booking"] = {
+            "request": {"method": "GET", "url": url},
+            "response": {"status": status, "body": body},
+        }
+        if status == 200 and booking_status == "confirmed" and not booking.get("canceledAt"):
+            transaction_log["verification"]["attempts"] = attempts
+            return True
+    transaction_log["verification"]["attempts"] = attempts
+    return False
+
+
 def book_slot_api(
     jwt: str,
     target_date: date,
@@ -683,7 +741,6 @@ def book_slot_api(
                 stripe_confirmed = s_stripe == 200 and stripe_body.get("status") == "succeeded"
 
         payment_confirmed = payment_status in {"paid", "succeeded", "settled", "complete", "completed"} or stripe_confirmed
-        transaction_log["identifiers"] = _booking_payment_identifiers(transaction_log)
         transaction_log["verification"] = {
             "expected": {"date": date_str, "time": time_text, "court": court},
             "confirmed": payment_confirmed,
@@ -692,6 +749,17 @@ def book_slot_api(
             "stripe_confirmed": stripe_confirmed,
             "attempts": [],
         }
+        if payment_status == "pending" and credit_to_apply > 0 and credit_to_apply == total and remaining == 0:
+            booking_id = _order_booking_id(od, date_str, time_str, court)
+            if booking_id and _reconcile_pending_credit_booking(jwt, booking_id, transaction_log):
+                payment_confirmed = True
+                transaction_log["verification"].update({
+                    "confirmed": True,
+                    "source": "booking",
+                    "booking_id": booking_id,
+                })
+                print(f"  Pending credit payment reconciled to confirmed booking {booking_id[:8]}.")
+        transaction_log["identifiers"] = _booking_payment_identifiers(transaction_log)
         if payment_confirmed:
             print(f"  Payment confirmed! Treating Court {court} {date_str} {time_text} as booked.")
             return True

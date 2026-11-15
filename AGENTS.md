@@ -102,6 +102,11 @@ Existing `pickleball-release-probe-queue` rule queues `_run_release_probe_sessio
 ### report phase — 8:10 AM PT
 EventBridge rule `booking-agent-report`, daily. Reads `release_probe_log` + `my_reservations`, sends a Telegram report on what happened during the 7:58–8:02 AM burst.
 
+### credit_check phase — Friday/Saturday evening
+EventBridge rule `pickleball-anthropic-credit-check`, `cron(0 3 ? * SAT,SUN *)` (7 PM PST / 8 PM PDT on Friday and Saturday). It makes one minimal 1-output-token Claude request before the next morning's release session. Success is silent. If Anthropic credit, authentication, or API access fails, it sends a Telegram warning to recharge or fix the key before the next morning's booking-agent run.
+
+EventBridge 规则 `pickleball-anthropic-credit-check` 使用 `cron(0 3 ? * SAT,SUN *)`（周五、周六晚上：PST 7 点 / PDT 8 点）。它会在次日早晨抢票前发起一次仅输出 1 token 的最小 Claude 请求。检查成功时不通知；如果 Anthropic credit、身份验证或 API 访问失败，则通过 Telegram 提醒用户在次日早晨 booking agent 运行前充值或修复密钥。
+
 ### Recurring scan (`_run_targeted_daily_scan`)
 Runs once daily via `scan_interval_hours = 24.0` (10 PM PT, `_DAILY_SCAN_HOUR_PT` in scheduler.py) instead of every 3 hours — weekdays don't need frequent checking since nothing gets booked on them; the checklist plus the dedicated 7:58 AM release burst already cover what matters. Configurable in the UI frequency dropdown.
 现在通过 `scan_interval_hours = 24.0` 每天只跑一次（太平洋时间晚上10点，对应 scheduler.py 里的 `_DAILY_SCAN_HOUR_PT`），而不是每3小时一次——工作日不需要频繁检查，因为工作日不会订场，checklist 加上专门的7:58 AM 抢票已经覆盖了真正重要的部分。可以在前端的频率下拉菜单里配置。
@@ -109,6 +114,7 @@ Runs once daily via `scan_interval_hours = 24.0` (10 PM PT, `_DAILY_SCAN_HOUR_PT
 ### EventBridge rules (created by deploy.sh)
 - `booking-agent-prep`: `cron(30 14 * * ? *)` = 7:30 AM PDT (14:30 UTC)
 - `booking-agent-report`: `cron(10 15 * * ? *)` = 8:10 AM PDT (15:10 UTC)
+- `pickleball-anthropic-credit-check`: `cron(0 3 ? * SAT,SUN *)` = Friday/Saturday 7 PM PST or 8 PM PDT
 
 > Note: cron times assume PDT (UTC-7, summer). Adjust to 15:30/16:10 UTC for PST (winter).
 

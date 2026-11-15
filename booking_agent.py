@@ -6,6 +6,9 @@ prep   (daily, EventBridge rule): for the weekend newly entering the 3-week
        release target (15 days out) has nothing checked to book.
 report (8:30am PT, EventBridge rule): read probe log + reservations, send
        results for today's 8am release burst.
+credit_check (Friday/Saturday evening, EventBridge rule): make a minimal
+       Anthropic request and alert on Telegram if it fails, leaving time to
+       replenish credit before the next morning's booking-agent run.
 """
 from __future__ import annotations
 
@@ -404,11 +407,41 @@ def _alert_agent_failure(phase: str, detail: str) -> None:
         print(f"Booking agent ({phase}) failure alert not sent: {exc}")
 
 
+def _check_anthropic_credit() -> bool:
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        detail = "ANTHROPIC_API_KEY is not set"
+    else:
+        try:
+            anthropic.Anthropic(max_retries=0).messages.create(
+                model=MODEL,
+                max_tokens=1,
+                messages=[{"role": "user", "content": "Reply OK."}],
+            )
+            print("Anthropic credit preflight succeeded.")
+            return True
+        except Exception as exc:
+            detail = f"{type(exc).__name__}: {exc}"
+            print(f"Anthropic credit preflight failed: {detail}")
+    try:
+        send_telegram(
+            "Anthropic credit check failed tonight. "
+            "Please recharge or fix the API key before tomorrow morning's booking-agent run.\n"
+            f"Error: {detail}"
+        )
+    except Exception as exc:
+        print(f"Anthropic credit preflight alert not sent: {exc}")
+        raise
+    return False
+
+
 def run_agent(phase: str) -> bool:
     """Run a booking-agent phase. Called from monitor.handler."""
-    if phase not in ("prep", "report"):
+    if phase not in ("prep", "report", "credit_check"):
         print(f"Booking agent ({phase}): unknown phase — skipping.")
         return True
+
+    if phase == "credit_check":
+        return _check_anthropic_credit()
 
     now_pt = datetime.now(tz=PT)
 

@@ -91,6 +91,24 @@ Resources:
           Arn: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${FunctionName}
           Input: '{"_booking_agent":true,"phase":"prep"}'
 
+  AnthropicCreditCheckRule:
+    Type: AWS::Events::Rule
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: pickleball-anthropic-credit-check
+      # 03:00 UTC Saturday/Sunday is Friday/Saturday evening in Pacific time:
+      # 7:00 PM PST or 8:00 PM PDT, before the next morning's release session.
+      ScheduleExpression: cron(0 3 ? * SAT,SUN *)
+      State: ENABLED
+      Tags:
+        - Key: Project
+          Value: pickleball-court-reservation
+      Targets:
+        - Id: lambda
+          Arn: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${FunctionName}
+          Input: '{"_booking_agent":true,"phase":"credit_check"}'
+
   ReleaseProbeQueueRule:
     Type: AWS::Events::Rule
     DeletionPolicy: Retain
@@ -122,6 +140,16 @@ Resources:
       Action: lambda:InvokeFunction
       Principal: events.amazonaws.com
       SourceArn: !GetAtt BookingAgentPrepRule.Arn
+
+  AnthropicCreditCheckInvokePermission:
+    Type: AWS::Lambda::Permission
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      FunctionName: !Ref FunctionName
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt AnthropicCreditCheckRule.Arn
 
   ReleaseProbeQueueInvokePermission:
     Type: AWS::Lambda::Permission
@@ -169,5 +197,7 @@ Outputs:
     Value: !GetAtt BookingAgentReportRule.Arn
   BookingAgentPrepRuleArn:
     Value: !GetAtt BookingAgentPrepRule.Arn
+  AnthropicCreditCheckRuleArn:
+    Value: !GetAtt AnthropicCreditCheckRule.Arn
   ReleaseProbeQueueRuleArn:
     Value: !GetAtt ReleaseProbeQueueRule.Arn

@@ -81,6 +81,7 @@ echo "==> Tagging EventBridge rules..."
 for rule in \
   booking-agent-prep \
   booking-agent-report \
+  pickleball-anthropic-credit-check \
   pickleball-hourly-scan \
   pickleball-probe-before-8am \
   pickleball-probe-after-8am \

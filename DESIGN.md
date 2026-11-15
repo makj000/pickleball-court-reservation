@@ -81,6 +81,10 @@ without sleeping inside a running invocation.
 **Booking:** scan finds an `auto_book` slot open → Playwright starts → Firebase REST auth →
 booking API POST → up to 5 retries → `notify()` fires SMS + email + Telegram with result.
 
+When an organization-credit payment returns HTTP 200 with status `pending`, the booking path pauses reservation retries and polls the specific booking ID six times, one second apart, using a short timeout for each request. A confirmed, non-canceled booking is treated as success even if the payment record is still pending; retries resume only when no valid booking appears after the bounded attempts.
+
+当 organization-credit 付款返回 HTTP 200 且状态为 `pending` 时，预订流程会暂停重复提交 reservation，以一秒间隔轮询对应的 booking ID 六次，并为每次请求设置较短的超时。只要 booking 已确认且未取消，即使 payment 记录仍是 pending，也会判定预订成功；只有在限定次数内没有出现有效 booking 时，才会恢复重试。
+
 **Telegram bot:** inbound message → `/telegram` webhook → Lambda passes conversation to
 Claude API with tool definitions → Claude calls tools (add/remove watches, trigger scan,
 check state) → Lambda executes tools → reply sent back via Telegram Bot API.

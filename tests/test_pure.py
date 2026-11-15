@@ -1271,7 +1271,7 @@ def test_book_slot_api_reservation_body_uses_site_activity_ids(monkeypatch):
 
     bodies = []
 
-    def fake_rec_api(url, method="GET", body=None, jwt=""):
+    def fake_rec_api(url, method="GET", body=None, jwt="", timeout=15):
         bodies.append(body)
         return 409, {"type": "E_CONFLICT"}
 
@@ -1294,7 +1294,7 @@ def test_book_slot_api_payment_body_includes_cart_version(monkeypatch):
 
     calls = []
 
-    def fake_rec_api(url, method="GET", body=None, jwt=""):
+    def fake_rec_api(url, method="GET", body=None, jwt="", timeout=15):
         calls.append((url, body))
         if url.endswith("/reservations"):
             return 201, {"data": {
@@ -1324,7 +1324,7 @@ def test_book_slot_api_retries_without_customer_user_id_on_invalid_body(monkeypa
 
     bodies = []
 
-    def fake_rec_api(url, method="GET", body=None, jwt=""):
+    def fake_rec_api(url, method="GET", body=None, jwt="", timeout=15):
         if url.endswith("/reservations"):
             bodies.append(body)
             if "customerUserId" in body:
@@ -1351,7 +1351,7 @@ def test_book_slot_api_trusts_paid_payment_status(monkeypatch):
 
     api_calls = []
 
-    def fake_rec_api(url, method="GET", body=None, jwt=""):
+    def fake_rec_api(url, method="GET", body=None, jwt="", timeout=15):
         api_calls.append((url, method, body))
         if url.endswith("/reservations"):
             return 201, {
@@ -1540,6 +1540,181 @@ def test_book_slot_api_rejects_unconfirmed_payment(monkeypatch):
     assert transaction_log["verification"]["confirmed"] is False
     assert transaction_log["verification"]["payment_status"] == "declined"
     assert transaction_log["verification"]["attempts"] == []
+
+
+def test_book_slot_api_reconciles_pending_credit_payment_with_confirmed_booking(monkeypatch):
+    import rec_api as rec_api_mod
+
+    calls = []
+    sleeps = []
+
+    def fake_rec_api(url, method="GET", body=None, jwt="", timeout=15):
+        calls.append((url, method))
+        if url.endswith("/reservations"):
+            return 201, {"data": {
+                "id": "order-id",
+                "total": 400,
+                "maxCreditAdjustmentAllowed": 400,
+                "items": [{
+                    "id": "item-1",
+                    "details": {
+                        "bookingId": "booking-id",
+                        "timestampRange": ["2026-11-28 08:00:00", "2026-11-28 09:00:00"],
+                        "sites": [{"name": "Court 6 - Pickleball"}],
+                    },
+                }],
+            }}
+        if url.endswith("/pay"):
+            return 200, {"data": {"status": "pending"}}
+        booking_checks = sum(1 for called_url, _ in calls if called_url.endswith("/bookings/booking-id"))
+        status = "confirmed" if booking_checks == 4 else "pending"
+        return 200, {"data": {"booking": {"id": "booking-id", "status": status}}}
+
+    monkeypatch.setattr(rec_api_mod, "_rec_api", fake_rec_api)
+    monkeypatch.setattr(rec_api_mod.time, "sleep", sleeps.append)
+
+    transaction_log = {}
+    assert rec_api_mod.book_slot_api(
+        "jwt", date(2026, 11, 28), "8:00 AM", "6",
+        transaction_log=transaction_log, participant_user_id="user-1",
+    ) is True
+    assert [url for url, method in calls if url.endswith("/reservations")] == [
+        "https://api.rec.us/v1/reservations"
+    ]
+    assert sleeps == [1.0, 1.0, 1.0]
+    assert transaction_log["verification"]["confirmed"] is True
+    assert transaction_log["verification"]["source"] == "booking"
+    assert transaction_log["verification"]["booking_id"] == "booking-id"
+    assert len(transaction_log["verification"]["attempts"]) == 4
+
+
+def test_book_slot_api_rejects_pending_credit_when_booking_never_confirms(monkeypatch):
+    import rec_api as rec_api_mod
+
+    def fake_rec_api(url, method="GET", body=None, jwt="", timeout=15):
+        if url.endswith("/reservations"):
+            return 201, {"data": {
+                "id": "order-id",
+                "total": 400,
+                "maxCreditAdjustmentAllowed": 400,
+                "items": [{
+                    "details": {
+                        "bookingId": "booking-id",
+                        "timestampRange": ["2026-11-28 08:00:00", "2026-11-28 09:00:00"],
+                        "sites": [{"name": "Court 6 - Pickleball"}],
+                    },
+                }],
+            }}
+        if url.endswith("/pay"):
+            return 200, {"data": {"status": "pending"}}
+        return 200, {"data": {"booking": {"id": "booking-id", "status": "pending"}}}
+
+    monkeypatch.setattr(rec_api_mod, "_rec_api", fake_rec_api)
+    monkeypatch.setattr(rec_api_mod.time, "sleep", lambda seconds: None)
+
+    transaction_log = {}
+    assert rec_api_mod.book_slot_api(
+        "jwt", date(2026, 11, 28), "8:00 AM", "6",
+        transaction_log=transaction_log, participant_user_id="user-1",
+    ) is False
+    assert transaction_log["verification"]["confirmed"] is False
+    assert len(transaction_log["verification"]["attempts"]) == 6
+
+
+def test_pending_credit_reconciliation_continues_after_transport_error(monkeypatch):
+    from urllib.error import URLError
+    import rec_api as rec_api_mod
+
+    booking_checks = 0
+
+    def fake_rec_api(url, method="GET", body=None, jwt="", timeout=15):
+        nonlocal booking_checks
+        if url.endswith("/reservations"):
+            return 201, {"data": {
+                "id": "order-id", "total": 400, "maxCreditAdjustmentAllowed": 400,
+                "items": [{"details": {
+                    "bookingId": "booking-id",
+                    "timestampRange": ["2026-11-28 08:00:00", "2026-11-28 09:00:00"],
+                    "sites": [{"name": "Court 6 - Pickleball"}],
+                }}],
+            }}
+        if url.endswith("/pay"):
+            return 200, {"data": {"status": "pending"}}
+        booking_checks += 1
+        assert timeout == 2.0
+        if booking_checks == 1:
+            raise URLError("temporary timeout")
+        return 200, {"data": {"booking": {
+            "id": "booking-id", "status": "confirmed", "canceledAt": None,
+        }}}
+
+    monkeypatch.setattr(rec_api_mod, "_rec_api", fake_rec_api)
+    monkeypatch.setattr(rec_api_mod.time, "sleep", lambda seconds: None)
+
+    transaction_log = {}
+    assert rec_api_mod.book_slot_api(
+        "jwt", date(2026, 11, 28), "8:00 AM", "6",
+        transaction_log=transaction_log, participant_user_id="user-1",
+    ) is True
+    assert booking_checks == 2
+    assert "URLError" in transaction_log["verification"]["attempts"][0]["error"]
+
+
+def test_pending_credit_reconciliation_rejects_canceled_booking(monkeypatch):
+    import rec_api as rec_api_mod
+
+    def fake_rec_api(url, method="GET", body=None, jwt="", timeout=15):
+        if url.endswith("/reservations"):
+            return 201, {"data": {
+                "id": "order-id", "total": 400, "maxCreditAdjustmentAllowed": 400,
+                "items": [{"details": {
+                    "bookingId": "booking-id",
+                    "timestampRange": ["2026-11-28 08:00:00", "2026-11-28 09:00:00"],
+                    "sites": [{"name": "Court 6 - Pickleball"}],
+                }}],
+            }}
+        if url.endswith("/pay"):
+            return 200, {"data": {"status": "pending"}}
+        return 200, {"data": {"booking": {
+            "id": "booking-id", "status": "confirmed", "canceledAt": "2026-11-14T16:00:08Z",
+        }}}
+
+    monkeypatch.setattr(rec_api_mod, "_rec_api", fake_rec_api)
+    monkeypatch.setattr(rec_api_mod.time, "sleep", lambda seconds: None)
+
+    transaction_log = {}
+    assert rec_api_mod.book_slot_api(
+        "jwt", date(2026, 11, 28), "8:00 AM", "6",
+        transaction_log=transaction_log, participant_user_id="user-1",
+    ) is False
+    assert transaction_log["verification"]["confirmed"] is False
+    assert all(attempt["canceled_at"] for attempt in transaction_log["verification"]["attempts"])
+
+
+def test_free_pending_order_does_not_enter_credit_reconciliation(monkeypatch):
+    import rec_api as rec_api_mod
+
+    calls = []
+
+    def fake_rec_api(url, method="GET", body=None, jwt="", timeout=15):
+        calls.append(url)
+        if url.endswith("/reservations"):
+            return 201, {"data": {
+                "id": "order-id", "total": 0, "maxCreditAdjustmentAllowed": 0,
+                "items": [{"details": {
+                    "bookingId": "booking-id",
+                    "timestampRange": ["2026-11-28 08:00:00", "2026-11-28 09:00:00"],
+                    "sites": [{"name": "Court 6 - Pickleball"}],
+                }}],
+            }}
+        return 200, {"data": {"status": "pending"}}
+
+    monkeypatch.setattr(rec_api_mod, "_rec_api", fake_rec_api)
+
+    assert rec_api_mod.book_slot_api(
+        "jwt", date(2026, 11, 28), "8:00 AM", "6", participant_user_id="user-1",
+    ) is False
+    assert not any("/bookings/" in url for url in calls)
 
 
 def test_handle_force_book_scans_auto_book_slots_and_applies_bookings(monkeypatch):
@@ -2237,7 +2412,7 @@ def test_effective_scan_interval_speeds_up_when_checklist_nonempty():
 
     watched_state = {
         "scan_interval_hours": 24.0,
-        "watched_slots": [{"date": "2026-10-17", "time": "9:00 AM", "court": "6"}],
+        "watched_slots": [{"date": "2099-10-17", "time": "9:00 AM", "court": "6"}],
         "auto_book_slots": [],
     }
     assert _effective_scan_interval_hours(watched_state) == 2.0
@@ -2245,14 +2420,14 @@ def test_effective_scan_interval_speeds_up_when_checklist_nonempty():
     auto_book_state = {
         "scan_interval_hours": 24.0,
         "watched_slots": [],
-        "auto_book_slots": [{"date": "2026-10-17", "time": "9:00 AM"}],
+        "auto_book_slots": [{"date": "2099-10-17", "time": "9:00 AM"}],
     }
     assert _effective_scan_interval_hours(auto_book_state) == 2.0
 
     # A manual setting already faster than the active ceiling is left alone.
     fast_state = {
         "scan_interval_hours": 1.0,
-        "watched_slots": [{"date": "2026-10-17", "time": "9:00 AM", "court": "6"}],
+        "watched_slots": [{"date": "2099-10-17", "time": "9:00 AM", "court": "6"}],
         "auto_book_slots": [],
     }
     assert _effective_scan_interval_hours(fast_state) == 1.0
@@ -2263,7 +2438,7 @@ def test_should_run_scheduled_tick_speeds_up_to_2h_when_watching():
 
     state = {
         "scan_interval_hours": 24.0,
-        "watched_slots": [{"date": "2026-10-17", "time": "9:00 AM", "court": "6"}],
+        "watched_slots": [{"date": "2099-10-17", "time": "9:00 AM", "court": "6"}],
         "auto_book_slots": [],
     }
     # Would only fire at 10 PM PT if still daily; with something watched it
@@ -2366,6 +2541,85 @@ def test_run_agent_sends_telegram_when_model_call_fails(monkeypatch):
     booking_agent.run_agent("prep")
     assert len(sent) == 1
     assert "prep" in sent[0] and "credit balance is too low" in sent[0]
+
+
+def test_anthropic_credit_check_succeeds_silently(monkeypatch):
+    import booking_agent
+
+    calls = []
+    sent = []
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setattr(booking_agent, "send_telegram", sent.append)
+
+    class Client:
+        class messages:
+            @staticmethod
+            def create(**kwargs):
+                calls.append(kwargs)
+
+    monkeypatch.setattr(booking_agent.anthropic, "Anthropic", lambda **kwargs: Client)
+
+    assert booking_agent.run_agent("credit_check") is True
+    assert len(calls) == 1
+    assert calls[0]["max_tokens"] == 1
+    assert sent == []
+
+
+def test_anthropic_credit_check_warns_the_evening_before(monkeypatch):
+    import booking_agent
+
+    sent = []
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setattr(booking_agent, "send_telegram", sent.append)
+
+    class FailingClient:
+        class messages:
+            @staticmethod
+            def create(**kwargs):
+                raise RuntimeError("credit balance is too low")
+
+    monkeypatch.setattr(booking_agent.anthropic, "Anthropic", lambda **kwargs: FailingClient)
+
+    assert booking_agent.run_agent("credit_check") is False
+    assert len(sent) == 1
+    assert "credit check failed tonight" in sent[0]
+    assert "before tomorrow morning's booking-agent run" in sent[0]
+    assert "credit balance is too low" in sent[0]
+
+
+def test_anthropic_credit_check_warns_when_api_key_is_missing(monkeypatch):
+    import booking_agent
+
+    sent = []
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(booking_agent, "send_telegram", sent.append)
+
+    assert booking_agent.run_agent("credit_check") is False
+    assert len(sent) == 1
+    assert "API_KEY is not set" in sent[0]
+
+
+def test_anthropic_credit_check_raises_when_warning_cannot_be_delivered(monkeypatch):
+    import booking_agent
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    def fail_to_send(text):
+        raise RuntimeError("Telegram unavailable")
+
+    monkeypatch.setattr(booking_agent, "send_telegram", fail_to_send)
+
+    with pytest.raises(RuntimeError, match="Telegram unavailable"):
+        booking_agent.run_agent("credit_check")
+
+
+def test_anthropic_credit_check_schedule_runs_friday_and_saturday_evenings():
+    from pathlib import Path
+
+    template = (Path(__file__).resolve().parents[1] / "infra" / "pickleball-monitor.yaml").read_text()
+    rule = template.split("  AnthropicCreditCheckRule:", 1)[1].split("\n  ReleaseProbeQueueRule:", 1)[0]
+    assert "ScheduleExpression: cron(0 3 ? * SAT,SUN *)" in rule
+    assert 'Input: \'{"_booking_agent":true,"phase":"credit_check"}\'' in rule
 
 
 def test_release_session_sends_telegram_when_no_release_targets(monkeypatch):
@@ -2686,3 +2940,55 @@ def test_booking_screenshots_pdf_handler(monkeypatch):
 
     assert routes.handle_booking_screenshots_pdf({"queryStringParameters": {"date": "2026-11-22"}})["statusCode"] == 404
     assert routes.handle_booking_screenshots_pdf({"queryStringParameters": {"date": "bad"}})["statusCode"] == 400
+
+
+def test_weekend_receipts_download_combines_six_bookings_without_duplicate_hours(monkeypatch):
+    import base64
+    import io
+    import routes
+    import state as state_mod
+
+    bucket = "pickleball-monitor-kma"
+    base = f"https://{bucket}.s3.us-west-2.amazonaws.com/reservation-artifacts/"
+    reservations = [
+        {"date": day, "time": time, "court": "6", "booking_id": f"{day}-{hour}",
+         "confirmation_invoice_screenshot_url": f"{base}{day}-{hour}.jpg"}
+        for day in ("2026-11-21", "2026-11-22", "2026-11-28")
+        for hour, time in enumerate(("8:00 AM", "9:00 AM", "10:00 AM"))
+    ]
+    reservations.append({**reservations[0], "time": "11:00 AM"})
+    monkeypatch.setattr(routes, "load_state", lambda: {"my_reservations": reservations})
+    monkeypatch.setattr(routes, "STATE_BUCKET", bucket)
+    monkeypatch.setattr(state_mod, "STATE_BUCKET", bucket)
+    downloaded = []
+
+    class FakeS3:
+        def get_object(self, Bucket, Key):
+            assert Bucket == bucket
+            downloaded.append(Key)
+            return {"Body": io.BytesIO(_tiny_jpeg(1280, 900))}
+
+    monkeypatch.setattr(routes.boto3, "client", lambda *a, **k: FakeS3())
+    result = routes.handle_booking_screenshots_pdf({"queryStringParameters": {
+        "dates": "2026-11-22,2026-11-21,2026-11-21",
+    }})
+    assert result["statusCode"] == 200
+    assert result["headers"]["Content-Type"] == "application/pdf"
+    assert result["headers"]["Content-Disposition"].endswith('pickleball-bookings-2026-11-21_2026-11-22.pdf"')
+    assert b"/Count 6" in base64.b64decode(result["body"])
+    assert downloaded == [
+        f"reservation-artifacts/{day}-{hour}.jpg"
+        for day in ("2026-11-21", "2026-11-22") for hour in range(3)
+    ]
+
+
+@pytest.mark.parametrize("params", [
+    {}, {"date": "2026-02-30"}, {"dates": "2026-11-21,bad"},
+    {"dates": "2026-11-21,"}, {"dates": "2026-11-21,2026-13-22"},
+    {"dates": "2026-11-21,2026-11-22,2026-11-28"},
+])
+def test_receipts_download_rejects_invalid_dates_before_loading_state(monkeypatch, params):
+    import routes
+
+    monkeypatch.setattr(routes, "load_state", lambda: pytest.fail("Invalid dates must not load state"))
+    assert routes.handle_booking_screenshots_pdf({"queryStringParameters": params})["statusCode"] == 400

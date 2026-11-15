@@ -316,7 +316,7 @@
     .grid {
       display: grid;
       --cell-size: 21.25px;
-      grid-template-columns: 118px repeat(var(--cell-cols, 21), var(--cell-size)) auto;
+      grid-template-columns: 118px repeat(var(--cell-cols, 21), var(--cell-size)) auto auto;
       gap: 2px;
       min-width: 480px;
       position: relative;
@@ -350,7 +350,7 @@
     .day-offset-badge { font-size: 0.56rem; color: #9ca3af; font-weight: 400; }
     .day-opened-at { font-size: 0.56rem; color: #059669; font-weight: 500; white-space: nowrap; }
     .scan-opened-at { font-size: 0.56rem; color: #059669; font-weight: 500; margin-left: 2px; }
-    .row-label-avail-at { font-size: 0.62rem; color: #000; font-weight: 400; white-space: nowrap; padding-left: 6px; padding-top: 6px; align-self: flex-start; background: white; }
+    .row-label-avail-at { font-size: 0.62rem; color: #000; font-weight: 400; white-space: nowrap; padding-left: 6px; padding-top: 6px; align-self: flex-start; background: white; position: relative; z-index: 1; }
     .row-label-avail-at.weekend-detected { font-weight: 700; }
     .row-label.weekend-day {
       color: #92400e;
@@ -788,8 +788,10 @@
       background: #fff;
     }
     .btn-danger:hover { background: #fef2f2; }
-    .day-shots-btn { margin-left: 6px; font-size: 0.6rem; padding: 1px 6px; border: 1px solid #9ca3af; border-radius: 4px; background: #fff; color: #374151; cursor: pointer; }
-    .day-shots-btn:hover { background: #f3f4f6; }
+    .day-shots-btn { margin-left: 6px; font-size: 0.6rem; padding: 1px 6px; border: 1px solid #93c5fd; border-radius: 4px; background: #fff; color: #2563eb; cursor: pointer; }
+    .day-shots-btn:hover { background: #eff6ff; }
+    .weekend-shots-btn { align-self: center; justify-self: start; z-index: 1; font-size: 0.72rem; font-weight: 600; padding: 7px 10px; }
+    #btn-day-shots-download { color: #2563eb; border-color: #93c5fd; }
     #day-shots-modal {
       position: fixed; inset: 0; z-index: 230;
       display: none; align-items: center; justify-content: center;
@@ -2794,6 +2796,25 @@ function renderGrid() {
     }
     grid.appendChild(rightCell);
 
+    const sunday = appState.grid[dayIndex + 1];
+    if (dow === 6 && sunday && new Date(sunday.date + 'T12:00:00').getDay() === 0) {
+      const weekendBookings = dayBookings.map(b => ({ ...b, label: day.label }))
+        .concat(dayBookingList(sunday).map(b => ({ ...b, label: sunday.label })));
+      if (weekendBookings.length) {
+        const weekendBtn = document.createElement('button');
+        weekendBtn.type = 'button';
+        weekendBtn.className = 'day-shots-btn weekend-shots-btn';
+        weekendBtn.textContent = 'Weekend receipts';
+        weekendBtn.title = 'Show all receipts for ' + day.label + ' and ' + sunday.label;
+        weekendBtn.style.gridRow = row + ' / span 2';
+        weekendBtn.style.gridColumn = String(lastCol + 1);
+        weekendBtn.addEventListener('click', () => openDayShots(
+          [day.date, sunday.date], day.label + ' - ' + sunday.label, weekendBookings,
+        ));
+        grid.appendChild(weekendBtn);
+      }
+    }
+
     const slotMap = new Map(day.slots.map(slot => [slot.time + '|' + slot.court, slot]));
     for (let timeIndex = 0; timeIndex < appState.slot_times.length; timeIndex++) {
       const time = appState.slot_times[timeIndex];
@@ -3005,15 +3026,15 @@ function dayBookingList(day) {
   return bookings;
 }
 
-let _dayShotsDate = '';
+let _dayShotsDates = [];
 
-function openDayShots(date, label, bookings) {
-  _dayShotsDate = date;
-  document.getElementById('day-shots-title').textContent = 'Bookings - ' + label;
+function openDayShots(dates, label, bookings) {
+  _dayShotsDates = Array.isArray(dates) ? dates : [dates];
+  document.getElementById('day-shots-title').textContent = 'Receipts - ' + label;
   const body = document.getElementById('day-shots-body');
   body.innerHTML = bookings.map(b => {
     const url = reservationConfirmationImageUrl(b.account);
-    const caption = `<div class="day-shots-caption">${escHtml(b.time)} Court ${escHtml(b.court)} - ${escHtml(cancelAccountLabel({ account: b.account }))}</div>`;
+    const caption = `<div class="day-shots-caption">${b.label ? escHtml(b.label) + ' · ' : ''}${escHtml(b.time)} Court ${escHtml(b.court)} - ${escHtml(cancelAccountLabel({ account: b.account }))}</div>`;
     if (isSafeReservationImageUrl(url)) return `<div>${caption}<img src="${escAttr(url)}" alt="Receipt screenshot"></div>`;
     const link = b.account.booking_id
       ? ` <a href="https://www.rec.us/app/bookings/${encodeURIComponent(b.account.booking_id)}" target="_blank" rel="noopener noreferrer">View on rec.us</a>`
@@ -3029,16 +3050,18 @@ function closeDayShots() {
 
 async function downloadDayShots() {
   const btn = document.getElementById('btn-day-shots-download');
+  const dates = _dayShotsDates.slice();
+  const query = new URLSearchParams(dates.length === 1 ? { date: dates[0] } : { dates: dates.join(',') });
   btn.disabled = true;
   try {
-    const r = await fetch(API_BASE + '/booking-screenshots?date=' + encodeURIComponent(_dayShotsDate), {
+    const r = await fetch(API_BASE + '/booking-screenshots?' + query, {
       headers: { Authorization: 'Basic ' + requireAuthToken() },
     });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || ('HTTP ' + r.status));
     const href = URL.createObjectURL(await r.blob());
     const a = document.createElement('a');
     a.href = href;
-    a.download = 'pickleball-bookings-' + _dayShotsDate + '.pdf';
+    a.download = 'pickleball-bookings-' + dates.join('_') + '.pdf';
     document.body.appendChild(a);
     a.click();
     a.remove();
