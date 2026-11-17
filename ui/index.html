@@ -781,7 +781,7 @@
       border-radius: 6px;
       background: #f9fafb;
     }
-    .reservation-popover-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+    .reservation-popover-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
     .btn-danger {
       border-color: #dc2626;
       color: #dc2626;
@@ -1461,6 +1461,7 @@ let _forceBookTimer = null;
 let _forceBookStartedAt = null;
 let _localCancelEvents = [];
 let _pendingCancelSlot = null;
+let _pendingCancelDay = null;
 let _cancelTimer = null;
 let _cancelStartedAt = null;
 
@@ -3138,6 +3139,7 @@ function openReservationPopover(slot, date, anchor) {
   const accounts = reservationAccounts(slot);
   const account = accounts[0] || {};
   const canCancel = slot.mine && accounts.length === 1 && account.index;
+  const dayCancelSlots = cancellableDaySlots(date);
   popover.innerHTML = `
     <div class="reservation-popover-title">Reservation</div>
     <div class="reservation-popover-row">${escHtml(date)} ${escHtml(slot.time)} Court ${escHtml(slot.court)}</div>
@@ -3149,8 +3151,10 @@ function openReservationPopover(slot, date, anchor) {
     <div class="reservation-popover-actions">
       <button class="btn" type="button" onclick="closeReservationPopover()">Keep the reservation</button>
       <button class="btn btn-danger" type="button" ${canCancel ? '' : 'disabled'} onclick="openCancelModalFromPopover()">Yes, proceed with cancel</button>
+      <button class="btn btn-danger" type="button" ${dayCancelSlots.length ? '' : 'disabled'} onclick="openCancelDayModalFromPopover()">Cancel all time slots for this day</button>
     </div>`;
   _pendingCancelSlot = canCancel ? { date, time: slot.time, court: slot.court, account } : null;
+  _pendingCancelDay = dayCancelSlots.length ? { date, slots: dayCancelSlots } : null;
   const rect = anchor.getBoundingClientRect();
   popover.classList.add('show');
   const popRect = popover.getBoundingClientRect();
@@ -3160,8 +3164,31 @@ function openReservationPopover(slot, date, anchor) {
   popover.style.top = top + 'px';
 }
 
+function cancellableDaySlots(date) {
+  const day = appState.grid.find(x => x.date === date);
+  if (!day) return [];
+  return day.slots
+    .filter(s => s.mine && reservationAccounts(s).length === 1 && reservationAccounts(s)[0].index)
+    .map(s => ({ date, time: s.time, court: s.court, account: reservationAccounts(s)[0] }));
+}
+
+function openCancelDayModalFromPopover() {
+  if (!_pendingCancelDay) return;
+  closeReservationPopover();
+  const modal = document.getElementById('cancel-modal');
+  const details = document.getElementById('cancel-details');
+  if (details) {
+    details.innerHTML =
+      `<div><b>Cancel all ${_pendingCancelDay.slots.length} reservation(s) on ${escHtml(_pendingCancelDay.date)}:</b></div>` +
+      _pendingCancelDay.slots.map(sl =>
+        `<div>${escHtml(sl.time)} Court ${escHtml(sl.court)} - ${escHtml(cancelAccountLabel(sl))}</div>`).join('');
+  }
+  if (modal) modal.classList.add('show');
+}
+
 function openCancelModalFromPopover() {
   if (!_pendingCancelSlot) return;
+  _pendingCancelDay = null;
   closeReservationPopover();
   const modal = document.getElementById('cancel-modal');
   const details = document.getElementById('cancel-details');
@@ -3476,7 +3503,60 @@ async function forceBook() {
   }
 }
 
+async function confirmCancelDay() {
+  const { date, slots } = _pendingCancelDay;
+  _pendingCancelDay = null;
+  _pendingCancelSlot = null;
+  closeCancelModal();
+  let done = 0;
+  const failures = [];
+  for (const slot of slots) {
+    startCancelTimer(slot);
+    addProgressLog('Cancel reservation started', 'POST /cancel-reservation is running for ' + cancelSlotLabel(slot) + '.');
+    try {
+      const r = await apiFetch('/cancel-reservation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          date: slot.date,
+          time: slot.time,
+          court: slot.court,
+          account_index: slot.account.index,
+          booking_id: slot.account.booking_id,
+        }),
+      });
+      const data = await r.json().catch(() => ({}));
+      stopCancelTimer();
+      if (!r.ok) {
+        const error = data.error || ('status ' + r.status);
+        failures.push(slot.time + ' Court ' + slot.court + ': ' + error);
+        upsertCancelStatus('failed', error, slot, [fmtLogTimestamp(new Date()) + ' Cancel failed', error]);
+        addProgressLog('Cancel reservation failed', cancelSlotLabel(slot) + ': ' + error);
+        continue;
+      }
+      done++;
+      addProgressLog('Cancel reservation completed', cancelSlotLabel(slot) + ' canceled.');
+    } catch (e) {
+      stopCancelTimer();
+      const error = e.message || 'Unknown cancellation error.';
+      failures.push(slot.time + ' Court ' + slot.court + ': ' + error);
+      upsertCancelStatus('failed', error, slot, [error]);
+      addProgressLog('Cancel reservation failed', cancelSlotLabel(slot) + ': ' + error);
+    }
+  }
+  if (!failures.length) {
+    upsertCancelStatus('success', 'Canceled ' + done + ' reservation(s) on ' + date + '.', slots[slots.length - 1], [
+      fmtLogTimestamp(new Date()) + ' Canceled ' + done + ' of ' + slots.length,
+    ]);
+    toast('Canceled ' + done + ' reservation(s)');
+  } else {
+    toast('Canceled ' + done + ' of ' + slots.length + '; ' + failures.length + ' failed');
+  }
+  await refreshState();
+}
+
 async function confirmCancelReservation() {
+  if (_pendingCancelDay) return confirmCancelDay();
   if (!_pendingCancelSlot) return;
   const slot = _pendingCancelSlot;
   const btn = document.getElementById('btn-confirm-cancel');
