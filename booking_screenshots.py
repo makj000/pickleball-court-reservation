@@ -48,8 +48,16 @@ async def capture_booking_screenshot(account: dict, booking_id: str) -> bytes:
             page = await context.new_page()
             await page.goto(BOOKING_URL.format(booking_id=booking_id), wait_until="domcontentloaded", timeout=60_000)
             await _dismiss_cookie_banner(page)
-            await page.get_by_role("button", name="Log in").first.click(timeout=30_000)
-            await page.locator("input[name=email]").fill(str(account["email"]))
+            email_input = page.locator("input[name=email]")
+            try:
+                # rec.us redirects logged-out visitors and opens the login modal by itself, which hides the header button.
+                await email_input.wait_for(timeout=10_000)
+            except PwTimeout:
+                await page.get_by_role("button", name="Log in").first.click(timeout=30_000)
+            await email_input.fill(str(account["email"]))
+            continue_button = page.get_by_role("button", name="Continue with email")
+            if await continue_button.count():
+                await continue_button.click(timeout=10_000)
             await page.locator("input[name=password]").fill(str(account["password"]))
             await page.locator("input[name=password]").press("Enter")
             await page.get_by_text("Billing summary").wait_for(timeout=30_000)

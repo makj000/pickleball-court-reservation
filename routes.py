@@ -15,7 +15,7 @@ from state import (
     _utc_now_iso, RESERVATION_CONFIRMATION_IMAGE_FIELDS, load_state, presign_reservation_artifacts, save_state,
 )
 from http_utils import get_body
-from pdf_util import jpegs_to_pdf
+from pdf_util import pages_to_pdf
 from rec_api import _configured_rec_accounts, _firebase_login, _get_cached_jwt, _cache_jwt, cancel_booking_api, sync_rec_my_reservations
 from scheduler import (
     ALLOWED_SCAN_INTERVALS, _auto_book_time_map, _clear_queued_scheduled_probe,
@@ -270,10 +270,9 @@ def handle_friend_reservations(event) -> dict:
     return {"statusCode": 200, "headers": CORS_HEADERS, "body": json.dumps({"ok": True, "friend": len(state['friend_reservations'])})}
 
 
-def day_screenshot_keys(reservations: list[dict], date_str: str) -> list[str]:
-    """One S3 key per booking on date_str that has a stored JPEG confirmation image."""
-    seen: set[str] = set()
-    keys: list[str] = []
+def day_receipt_pages(reservations: list[dict], date_str: str) -> list[str | list[str]]:
+    """One PDF page source per booking on date_str: an S3 key for a stored JPEG, else placeholder text lines."""
+    bookings: dict[str, dict] = {}
     for reservation in reservations:
         if reservation.get("date") != date_str:
             continue
@@ -281,12 +280,31 @@ def day_screenshot_keys(reservations: list[dict], date_str: str) -> list[str]:
             k for k in (_reservation_artifact_s3_key(reservation.get(f)) for f in RESERVATION_CONFIRMATION_IMAGE_FIELDS)
             if k and k.lower().endswith((".jpg", ".jpeg"))
         ), None)
-        dedupe_id = reservation.get("booking_id") or key
-        if not key or dedupe_id in seen:
+        entry = bookings.setdefault(
+            reservation.get("booking_id") or f"{reservation.get('time')}|{reservation.get('court')}",
+            {"key": None, "reservations": []},
+        )
+        entry["key"] = entry["key"] or key
+        entry["reservations"].append(reservation)
+    pages: list[str | list[str]] = []
+    for booking_id, entry in bookings.items():
+        if entry["key"]:
+            pages.append(entry["key"])
             continue
-        seen.add(dedupe_id)
-        keys.append(key)
-    return keys
+        first = entry["reservations"][0]
+        lines = [
+            "Receipt screenshot not available",
+            "",
+            f"Date: {date_str}",
+            f"Time: {', '.join(r.get('time') or '?' for r in entry['reservations'])}",
+            f"Court: {first.get('court') or '?'}",
+            f"Account: {first.get('account_email') or first.get('account_index') or '?'}",
+            f"Booking ID: {first.get('booking_id') or '?'}",
+        ]
+        if first.get("booking_id"):
+            lines.append(f"https://www.rec.us/app/bookings/{first['booking_id']}")
+        pages.append(lines)
+    return pages
 
 
 def handle_booking_screenshots_pdf(event) -> dict:
@@ -302,12 +320,15 @@ def handle_booking_screenshots_pdf(event) -> dict:
     except ValueError:
         return {"statusCode": 400, "headers": CORS_HEADERS, "body": json.dumps({"error": "Provide date=YYYY-MM-DD or dates=YYYY-MM-DD,YYYY-MM-DD"})}
     reservations = load_state().get("my_reservations") or []
-    keys = [key for date_str in dates for key in day_screenshot_keys(reservations, date_str)]
+    sources = [page for date_str in dates for page in day_receipt_pages(reservations, date_str)]
     date_label = "_".join(dates)
-    if not keys:
-        return {"statusCode": 404, "headers": CORS_HEADERS, "body": json.dumps({"error": f"No screenshots stored for {', '.join(dates)}"})}
+    if not sources:
+        return {"statusCode": 404, "headers": CORS_HEADERS, "body": json.dumps({"error": f"No bookings found for {', '.join(dates)}"})}
     s3 = boto3.client("s3", region_name="us-west-2")
-    pdf = jpegs_to_pdf([s3.get_object(Bucket=STATE_BUCKET, Key=key)["Body"].read() for key in keys])
+    pdf = pages_to_pdf([
+        s3.get_object(Bucket=STATE_BUCKET, Key=src)["Body"].read() if isinstance(src, str) else src
+        for src in sources
+    ])
     return {
         "statusCode": 200,
         "headers": {

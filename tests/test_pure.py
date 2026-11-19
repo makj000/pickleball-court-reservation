@@ -2887,7 +2887,7 @@ def test_jpegs_to_pdf_builds_one_page_per_image():
     assert pdf[startxref:startxref + 4] == b"xref"
 
 
-def test_day_screenshot_keys_dedups_bookings_and_skips_other_days_and_non_jpeg(monkeypatch):
+def test_day_receipt_pages_dedups_bookings_skips_other_days_and_adds_placeholder_when_no_jpeg(monkeypatch):
     import routes
     import state as state_mod
 
@@ -2906,9 +2906,23 @@ def test_day_screenshot_keys_dedups_bookings_and_skips_other_days_and_non_jpeg(m
         {"date": "2026-11-22", "time": "8:00 AM", "court": "6", "booking_id": "bk-4",
          "confirmation_invoice_screenshot_url": base + "c.jpg"},
     ]
-    assert routes.day_screenshot_keys(reservations, "2026-11-21") == [
-        "reservation-artifacts/a.jpg", "reservation-artifacts/b.jpg",
-    ]
+    pages = routes.day_receipt_pages(reservations, "2026-11-21")
+    assert pages[:2] == ["reservation-artifacts/a.jpg", "reservation-artifacts/b.jpg"]
+    assert len(pages) == 4
+    missing_no_image, missing_png = pages[2], pages[3]
+    assert "Booking ID: bk-3" in missing_no_image and "Time: 8:00 AM" in missing_no_image
+    assert "https://www.rec.us/app/bookings/bk-3" in missing_no_image
+    assert "Booking ID: bk-5" in missing_png
+
+
+def test_pages_to_pdf_mixes_image_and_text_pages():
+    import pdf_util
+
+    pdf = pdf_util.pages_to_pdf([_tiny_jpeg(1280, 900), ["Receipt screenshot not available", "Booking ID: a(b)"]])
+    assert b"/Count 2" in pdf and b"/BaseFont /Helvetica" in pdf
+    assert b"(Booking ID: a\\(b\\)) '" in pdf
+    startxref = int(pdf.rsplit(b"startxref\n", 1)[1].split(b"\n")[0])
+    assert pdf[startxref:startxref + 4] == b"xref"
 
 
 def test_booking_screenshots_pdf_handler(monkeypatch):
