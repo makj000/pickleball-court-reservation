@@ -91,3 +91,41 @@ check state) → Lambda executes tools → reply sent back via Telegram Bot API.
 
 **Notifications:** `notify()` attempts SMS (SNS), email (SES), and Telegram independently
 in sequence; each failure is logged and swallowed so the others still fire.
+
+## Microlog telemetry
+
+Scheduled Lambda invocations send one sanitized outcome event directly to the Microlog
+REST API. The integration covers targeted daily scans, forced full-refresh workers,
+booking-agent phases, and EventBridge scheduled ticks. HTTP requests and SQS probe items
+are not logged to Microlog, which prevents request traffic and release bursts from creating
+high-volume telemetry.
+
+计划中的 Lambda 调用会直接向 Microlog REST API 发送一条脱敏后的结果事件。接入范围包括每日定向扫描、强制完整刷新 worker、booking-agent 阶段以及 EventBridge 定时 tick。HTTP 请求和 SQS probe 项不会写入 Microlog，避免请求流量和抢票 burst 产生大量遥测。
+
+Each event contains only the event name, duration, optional booking-agent phase, and error
+class. It never includes account emails, credentials, reservation dates or times, courts,
+payment identifiers, booking identifiers, exception messages, or response bodies.
+
+每条事件只包含事件名称、耗时、可选的 booking-agent 阶段以及异常类型。绝不包含账号邮箱、凭据、预订日期或时间、球场、付款标识、预订标识、异常原文或响应正文。
+
+`microlog_client.py` performs one synchronous `POST /logs/write` with a five-second timeout
+and no retry. A telemetry failure is written to local stderr and never changes the Lambda
+result. A primary Lambda failure is reported by exception class and then re-raised.
+
+`microlog_client.py` 会同步执行一次 `POST /logs/write`，超时五秒且不重试。遥测失败会写入本地 stderr，但不会改变 Lambda 的运行结果。Lambda 主任务失败时，只上报异常类型，然后重新抛出原异常。
+
+Deployment loads the gydd.com Microlog credential from
+`~/.config/kma/microlog.env`, then allows the ignored project `.env` to override it. The
+deployment script copies Microlog settings into the existing Lambda environment; no IAM
+permission is widened. This does widen the secret's exposure to the Pickleball Lambda
+runtime and sends sanitized operational metadata to Microlog.
+
+部署时先从 `~/.config/kma/microlog.env` 加载 gydd.com Microlog 凭据，再允许被忽略的项目 `.env` 覆盖。部署脚本会把 Microlog 配置写入现有 Lambda 环境变量；不会扩大 IAM 权限。这会把密钥的可见范围扩大到 Pickleball Lambda 运行环境，并将脱敏后的运行元数据发送到 Microlog。
+
+The repeated work is one sub-1-KB HTTPS request per selected invocation. Time and data
+growth are `O(1)` per run, with no rereading or uploading of historical logs. Expected
+volume is under roughly 120 writes per month with the current schedules. No new AWS
+resource or fixed monthly AWS cost is introduced; variable Microlog storage/API cost
+depends on the gydd.com account plan and must be checked after deployment.
+
+重复工作是每个选定调用发送一次小于 1 KB 的 HTTPS 请求。每次运行的时间和数据增长均为 `O(1)`，不会重新读取或上传历史日志。按当前计划，预计每月少于约 120 次写入。不会新增 AWS 资源或固定月费；Microlog 的可变存储/API 成本取决于 gydd.com 账户套餐，部署后必须核对实际费用。

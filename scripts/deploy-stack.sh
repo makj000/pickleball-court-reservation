@@ -3,7 +3,10 @@ set -eo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-set -a; source "$ROOT_DIR/.env" 2>/dev/null || true; set +a
+set -a
+source "$HOME/.config/kma/microlog.env" 2>/dev/null || true
+source "$ROOT_DIR/.env" 2>/dev/null || true
+set +a
 export AWS_PROFILE="${AWS_PROFILE:-pickleball}"
 
 REGION="${REGION:-us-west-2}"
@@ -80,6 +83,10 @@ for key in (
     "PARTICIPANT_USER_ID",
     "PARTICIPANT_USER_ID2",
     "PARTICIPANT_USER_ID3",
+    "MICROLOG_ENABLED",
+    "MICROLOG_BASE_URL",
+    "MICROLOG_API_KEY",
+    "MICROLOG_LOGBOX_NAME",
 ):
     value = os.environ.get(key)
     if value:

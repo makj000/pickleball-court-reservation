@@ -9,6 +9,9 @@ Lambda entry point — all logic lives in the sub-modules:
 
 import asyncio
 import json
+import time
+
+import microlog_client
 
 from config import (
     AUTO_BOOKING_DISABLED_MESSAGE, AUTO_BOOKING_ENABLED, CORS_HEADERS,
@@ -40,7 +43,53 @@ from routes import (
 )
 
 
+def _microlog_run(event):
+    if event.get("_targeted_daily_scan"):
+        return "targeted_daily_scan", {}
+    if event.get("_scheduled"):
+        return "full_refresh", {}
+    if event.get("_booking_agent"):
+        return "booking_agent", {"phase": event.get("phase", "report")}
+    if event.get("source") == "aws.events":
+        return "scheduled_tick", {}
+    return None, {}
+
+
 def handler(event, context):
+    event = event or {}
+    run_kind, fields = _microlog_run(event)
+    if run_kind is None:
+        return _handle_event(event, context)
+
+    started = time.monotonic()
+    try:
+        result = _handle_event(event, context)
+    except Exception as error:
+        microlog_client.emit_event(
+            "pickleball-court-reservation",
+            "ERROR",
+            f"{run_kind}_failed",
+            {
+                **fields,
+                "duration_ms": int((time.monotonic() - started) * 1000),
+                "error_type": type(error).__name__,
+            },
+        )
+        raise
+
+    microlog_client.emit_event(
+        "pickleball-court-reservation",
+        "INFO",
+        f"{run_kind}_completed",
+        {
+            **fields,
+            "duration_ms": int((time.monotonic() - started) * 1000),
+        },
+    )
+    return result
+
+
+def _handle_event(event, context):
     if _is_sqs_event(event):
         _handle_queue_event(event)
         return
