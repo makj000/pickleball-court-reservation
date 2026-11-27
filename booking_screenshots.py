@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import date
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import boto3
 from playwright.async_api import TimeoutError as PwTimeout, async_playwright
@@ -11,14 +12,16 @@ from browser import _browser_args, _user_agent
 from config import STATE_BUCKET
 from notify import send_telegram
 from rec_api import _configured_rec_accounts, sync_rec_my_reservations
-from state import RESERVATION_ARTIFACT_PREFIX, RESERVATION_CONFIRMATION_IMAGE_FIELDS, load_state, save_state
+from state import (
+    RESERVATION_ARTIFACT_PREFIX, RESERVATION_CONFIRMATION_IMAGE_FIELDS, _utc_now_iso, load_state, save_state,
+)
 
 BOOKING_URL = "https://www.rec.us/app/bookings/{booking_id}"
 
 
 def bookings_needing_screenshot(state: dict, today: date | None = None, redo: bool = False) -> dict[str, dict]:
     """Upcoming bookings (one entry per booking_id) that have no confirmation image on any of their hours."""
-    today_str = (today or date.today()).isoformat()
+    today_str = (today or datetime.now(ZoneInfo("America/Los_Angeles")).date()).isoformat()
     by_booking: dict[str, dict] = {}
     for slot in state.get("my_reservations") or []:
         booking_id = slot.get("booking_id")
@@ -30,7 +33,9 @@ def bookings_needing_screenshot(state: dict, today: date | None = None, redo: bo
         entry["date"] = min(entry["date"], slot["date"])
         if any(slot.get(f) for f in RESERVATION_CONFIRMATION_IMAGE_FIELDS):
             entry["has_image"] = True
-    return {b: e for b, e in by_booking.items() if redo or not e["has_image"]}
+    # Soonest first, so a few persistently failing bookings cannot starve the urgent ones of the time budget.
+    wanted = sorted((b for b, e in by_booking.items() if redo or not e["has_image"]), key=lambda b: by_booking[b]["date"])
+    return {b: by_booking[b] for b in wanted}
 
 
 async def _dismiss_cookie_banner(page) -> None:
@@ -130,6 +135,18 @@ async def backfill_screenshots(
 _START_BUDGET_SECONDS = 600
 
 
+# Receipts only matter close to the day, so earlier failures retry nightly without alerting.
+_ALERT_WITHIN_DAYS = 3
+
+
+def _record_run(needed: int, captured: int, failed: int) -> None:
+    state = load_state()
+    state["last_screenshot_run"] = {
+        "at": _utc_now_iso(), "needed": needed, "captured": captured, "failed": failed,
+    }
+    save_state(state)
+
+
 def run_booking_screenshots_work(limit: int = 6) -> None:
     state = load_state()
     sync_rec_my_reservations(state)
@@ -137,18 +154,21 @@ def run_booking_screenshots_work(limit: int = 6) -> None:
     needed = bookings_needing_screenshot(state)
     if not needed:
         print("Booking screenshots: nothing to capture.")
+        _record_run(0, 0, 0)
         return
     failed: list[str] = []
     done = asyncio.run(backfill_screenshots(
         limit=limit, failed=failed, deadline=time.monotonic() + _START_BUDGET_SECONDS,
     ))
-    print(f"Booking screenshots: captured {len(done)}.")
-    missed = [b for b in list(needed)[:limit] if b not in done]
-    if missed:
+    print(f"Booking screenshots: captured {len(done)}, failed {len(failed)}.")
+    _record_run(len(needed), len(done), len(failed))
+    cutoff = (datetime.now(ZoneInfo("America/Los_Angeles")).date() + timedelta(days=_ALERT_WITHIN_DAYS)).isoformat()
+    urgent = [b for b in failed if needed[b]["date"] <= cutoff]
+    if urgent:
         try:
             send_telegram(
-                f"Booking screenshots: captured {len(done)} of {min(len(needed), limit)}; "
-                f"missing {', '.join(missed)}. See CloudWatch logs for the cause."
+                f"Booking screenshots: captured {len(done)}, failed {len(failed)}. "
+                f"Needed within {_ALERT_WITHIN_DAYS} days: {', '.join(urgent)}. See CloudWatch logs for the cause."
             )
         except Exception as exc:
             print(f"Booking screenshots alert failed: {exc}")

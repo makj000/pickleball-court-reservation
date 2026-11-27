@@ -2745,24 +2745,74 @@ def test_bookings_needing_screenshot_dedups_hours_and_skips_imaged_and_past():
     assert bs.bookings_needing_screenshot(state, today=date(2026, 11, 6)) == {}
 
 
-def test_report_phase_queues_booking_screenshots(monkeypatch):
-    import booking_agent as booking_agent_mod
+def _screenshot_queue_env(monkeypatch, enqueue):
+    import scheduler as scheduler_mod
+
+    store = {"screenshots_queued_on": None}
+    alerts = []
+    monkeypatch.setattr(scheduler_mod, "_enqueue_work", enqueue)
+    monkeypatch.setattr(scheduler_mod, "load_state", lambda: dict(store))
+    monkeypatch.setattr(scheduler_mod, "save_state", lambda state: store.update(state))
+    monkeypatch.setattr(scheduler_mod, "send_telegram", lambda text: alerts.append(text))
+    return scheduler_mod, store, alerts
+
+
+def test_screenshots_are_queued_once_per_day_from_10pm_and_not_in_the_report_phase(monkeypatch):
     from config import PT
 
-    class FixedDateTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            value = datetime(2026, 6, 8, 8, 30, 0, tzinfo=PT)
-            return value.astimezone(tz) if tz is not None else value
-
     queued = []
-    monkeypatch.setattr(booking_agent_mod, "datetime", FixedDateTime)
-    monkeypatch.setattr(booking_agent_mod, "load_state", lambda: {"app_booking_log": []})
-    monkeypatch.setattr(booking_agent_mod, "send_telegram", lambda text: None)
-    monkeypatch.setattr(booking_agent_mod, "_enqueue_work", lambda kind, *a, **k: queued.append(kind) or True)
+    scheduler_mod, store, _ = _screenshot_queue_env(monkeypatch, lambda kind, *a, **k: queued.append(kind) or True)
+    due = scheduler_mod._queue_booking_screenshots_if_due
 
-    assert booking_agent_mod.run_agent("report") is True
+    for hour, minute in ((8, 30), (21, 45)):
+        assert due(datetime(2026, 6, 8, hour, minute, tzinfo=PT)) is False
+    assert queued == []
+    assert due(datetime(2026, 6, 8, 22, 0, tzinfo=PT)) is True
+    assert store["screenshots_queued_on"] == "2026-06-08"
+    for hour, minute in ((22, 15), (22, 45), (23, 45)):
+        assert due(datetime(2026, 6, 8, hour, minute, tzinfo=PT)) is False
     assert queued == ["booking_screenshots"]
+    assert due(datetime(2026, 6, 9, 22, 0, tzinfo=PT)) is True
+    assert queued == ["booking_screenshots"] * 2
+
+
+def test_screenshot_queue_failure_alerts_once_and_a_later_tick_catches_up(monkeypatch, capsys):
+    from config import PT
+
+    calls = []
+
+    def flaky(kind, *a, **k):
+        calls.append(kind)
+        if len(calls) == 1:
+            raise RuntimeError("sqs down")
+        return True
+
+    scheduler_mod, store, alerts = _screenshot_queue_env(monkeypatch, flaky)
+    due = scheduler_mod._queue_booking_screenshots_if_due
+
+    assert due(datetime(2026, 6, 8, 22, 0, tzinfo=PT)) is False
+    assert "sqs down" in capsys.readouterr().out
+    assert len(alerts) == 1 and "sqs down" in alerts[0]
+    assert store["screenshots_queued_on"] is None
+    assert due(datetime(2026, 6, 8, 22, 15, tzinfo=PT)) is True
+    assert store["screenshots_queued_on"] == "2026-06-08"
+    assert len(alerts) == 1
+
+
+def test_screenshot_queue_without_work_queue_alerts_and_does_not_mark_the_day(monkeypatch):
+    from config import PT
+
+    scheduler_mod, store, alerts = _screenshot_queue_env(monkeypatch, lambda *a, **k: False)
+    assert scheduler_mod._queue_booking_screenshots_if_due(datetime(2026, 6, 8, 22, 0, tzinfo=PT)) is False
+    assert store["screenshots_queued_on"] is None and len(alerts) == 1
+
+
+def test_screenshots_queue_state_keys_survive_normalization():
+    import state as state_mod
+
+    normalized = state_mod._normalize_state({"screenshots_queued_on": "2026-06-08", "last_screenshot_run": {"captured": 2}})
+    assert normalized["screenshots_queued_on"] == "2026-06-08"
+    assert normalized["last_screenshot_run"] == {"captured": 2}
 
 
 def test_backfill_screenshots_skips_failed_booking_and_respects_limit(monkeypatch):
@@ -2828,37 +2878,21 @@ def test_booking_screenshots_use_private_prefix_and_accept_account_index_zero():
     assert "bk-0" in bs.bookings_needing_screenshot(state, today=date(2026, 11, 6))
 
 
-def test_report_phase_survives_enqueue_failure(monkeypatch):
-    import booking_agent as booking_agent_mod
-    from config import PT
-
-    class FixedDateTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            value = datetime(2026, 6, 8, 8, 30, 0, tzinfo=PT)
-            return value.astimezone(tz) if tz is not None else value
-
-    def boom(*a, **k):
-        raise RuntimeError("sqs down")
-
-    monkeypatch.setattr(booking_agent_mod, "datetime", FixedDateTime)
-    monkeypatch.setattr(booking_agent_mod, "load_state", lambda: {"app_booking_log": []})
-    monkeypatch.setattr(booking_agent_mod, "send_telegram", lambda text: None)
-    monkeypatch.setattr(booking_agent_mod, "_enqueue_work", boom)
-
-    assert booking_agent_mod.run_agent("report") is True
-
-
-def test_screenshot_run_alerts_when_capture_fails(monkeypatch):
+def test_screenshot_run_alerts_only_for_failed_bookings_within_three_days(monkeypatch):
     import booking_screenshots as bs
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
 
+    today = datetime.now(ZoneInfo("America/Los_Angeles")).date()
+    dates = {"bk-soon": today + timedelta(days=2), "bk-far": today + timedelta(days=10)}
     state = {"my_reservations": [
-        {"date": "2099-01-01", "time": "8:00 AM", "court": "4", "booking_id": "bk-bad", "account_index": 1},
+        {"date": d.isoformat(), "time": "8:00 AM", "court": "4", "booking_id": b, "account_index": 1}
+        for b, d in dates.items()
     ]}
     sent = []
 
     async def fake_backfill(**kwargs):
-        kwargs["failed"].append("bk-bad")
+        kwargs["failed"].extend(dates)
         return {}
 
     monkeypatch.setattr(bs, "load_state", lambda: state)
@@ -2868,7 +2902,36 @@ def test_screenshot_run_alerts_when_capture_fails(monkeypatch):
     monkeypatch.setattr(bs, "send_telegram", lambda text: sent.append(text))
 
     bs.run_booking_screenshots_work()
-    assert len(sent) == 1 and "bk-bad" in sent[0]
+    assert len(sent) == 1 and "bk-soon" in sent[0] and "bk-far" not in sent[0]
+    assert state["last_screenshot_run"]["failed"] == 2 and state["last_screenshot_run"]["captured"] == 0
+
+    sent.clear()
+    dates["bk-soon"] = today + timedelta(days=5)
+    state["my_reservations"][0]["date"] = dates["bk-soon"].isoformat()
+    bs.run_booking_screenshots_work()
+    assert sent == []
+
+
+def test_screenshot_run_is_silent_on_success_but_still_recorded(monkeypatch):
+    import booking_screenshots as bs
+
+    state = {"my_reservations": [
+        {"date": "2099-01-01", "time": "8:00 AM", "court": "4", "booking_id": "bk-ok", "account_index": 1},
+    ]}
+    sent = []
+
+    async def fake_backfill(**kwargs):
+        return {"bk-ok": "https://x/ok.jpg"}
+
+    monkeypatch.setattr(bs, "load_state", lambda: state)
+    monkeypatch.setattr(bs, "save_state", lambda s: None)
+    monkeypatch.setattr(bs, "sync_rec_my_reservations", lambda s: None)
+    monkeypatch.setattr(bs, "backfill_screenshots", fake_backfill)
+    monkeypatch.setattr(bs, "send_telegram", lambda text: sent.append(text))
+
+    bs.run_booking_screenshots_work()
+    assert sent == []
+    assert state["last_screenshot_run"]["captured"] == 1 and state["last_screenshot_run"]["failed"] == 0
 
 
 def _tiny_jpeg(width: int, height: int) -> bytes:
@@ -3006,3 +3069,39 @@ def test_receipts_download_rejects_invalid_dates_before_loading_state(monkeypatc
 
     monkeypatch.setattr(routes, "load_state", lambda: pytest.fail("Invalid dates must not load state"))
     assert routes.handle_booking_screenshots_pdf({"queryStringParameters": params})["statusCode"] == 400
+
+
+def test_bookings_needing_screenshot_are_ordered_soonest_first():
+    import booking_screenshots as bs
+    from datetime import date
+
+    state = {"my_reservations": [
+        {"date": d, "time": "8:00 AM", "court": "4", "booking_id": b, "account_index": 1}
+        for b, d in (("late", "2099-03-01"), ("soon", "2099-01-01"), ("mid", "2099-02-01"))
+    ]}
+    assert list(bs.bookings_needing_screenshot(state, today=date(2098, 12, 1))) == ["soon", "mid", "late"]
+
+
+def test_screenshot_queue_failure_alert_repeats_hourly_not_every_tick(monkeypatch):
+    from config import PT
+
+    scheduler_mod, store, alerts = _screenshot_queue_env(monkeypatch, lambda *a, **k: False)
+    due = scheduler_mod._queue_booking_screenshots_if_due
+    for hour, minute in ((22, 0), (22, 15), (22, 30), (23, 0)):
+        due(datetime(2026, 6, 8, hour, minute, tzinfo=PT))
+    assert len(alerts) == 2
+
+
+def test_screenshot_heartbeat_alerts_once_in_the_morning_when_no_recent_run(monkeypatch):
+    from config import PT
+
+    scheduler_mod, store, alerts = _screenshot_queue_env(monkeypatch, lambda *a, **k: True)
+    check = scheduler_mod._alert_if_screenshot_job_stalled
+    morning = datetime(2026, 6, 8, 8, 0, tzinfo=PT)
+
+    assert check(morning) is False  # no run ever recorded yet
+    store["last_screenshot_run"] = {"at": "2026-06-08T05:00:00+00:00"}  # last night's 10 PM run
+    assert check(morning) is False
+    store["last_screenshot_run"] = {"at": "2026-06-06T05:00:00+00:00"}
+    assert check(datetime(2026, 6, 8, 12, 0, tzinfo=PT)) is False  # only the 8 AM tick checks
+    assert check(morning) is True and len(alerts) == 1

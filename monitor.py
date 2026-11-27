@@ -30,7 +30,7 @@ from scanner import _api_scan
 from booking import _apply_booked_slots, _notify_booked_slots
 from scheduler import (
     _auto_book_time_map, _effective_scan_interval_hours, _handle_queue_event, _is_sqs_event,
-    _queue_release_probe_session_if_needed, _queued_scheduled_probe_is_current,
+    _alert_if_screenshot_job_stalled, _queue_booking_screenshots_if_due, _queue_release_probe_session_if_needed, _queued_scheduled_probe_is_current,
     _queue_next_scheduled_probe, _clear_queued_scheduled_probe,
     _run_full_refresh_worker, _run_scheduled_worker, _run_targeted_daily_scan,
     _run_one_off_probe, _should_run_scheduled_tick,
@@ -120,6 +120,8 @@ def _handle_event(event, context):
         return
 
     if event.get("source") == "aws.events":
+        _queue_booking_screenshots_if_due()
+        _alert_if_screenshot_job_stalled()
         state = load_state()
         _queue_release_probe_session_if_needed(state)
         state = load_state()

@@ -42,6 +42,8 @@ def _empty_state() -> dict:
         "scan_started_kind":   None,
         "scan_interval_hours": 1.0,
         "queued_scheduled_probe_at": None,
+        "screenshots_queued_on": None,
+        "last_screenshot_run": None,
         "queued_scheduled_probe_token": None,
         "queued_publish_probe_date": None,
         "auto_book_slots":     [],
@@ -310,6 +312,8 @@ def _normalize_state(state: dict) -> dict:
     normalized["recent_scan_history"] = recent_scan_history
     normalized["scan_interval_hours"] = state.get("scan_interval_hours", 1.0)
     normalized["queued_scheduled_probe_at"] = state.get("queued_scheduled_probe_at")
+    normalized["screenshots_queued_on"] = state.get("screenshots_queued_on")
+    normalized["last_screenshot_run"] = state.get("last_screenshot_run")
     normalized["queued_scheduled_probe_token"] = state.get("queued_scheduled_probe_token")
     normalized["queued_publish_probe_date"] = state.get("queued_publish_probe_date")
     normalized["release_probe_session_date"] = state.get("release_probe_session_date")

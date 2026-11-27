@@ -28,6 +28,7 @@ _INTERVAL_1MIN  = round(1  / 60,   6)
 _INTERVAL_5MIN  = round(5  / 60,   6)
 _INTERVAL_DAILY = 24.0
 _DAILY_SCAN_HOUR_PT = 22  # 10 PM PT
+_SCREENSHOT_HOUR_PT = 22  # 10 PM PT: evening, so a failure alert can be acted on the same night
 _ACTIVE_WATCH_INTERVAL_HOURS = 2.0  # ceiling used whenever the checklist isn't empty
 ALLOWED_SCAN_INTERVALS = (
     _INTERVAL_15S, _INTERVAL_1MIN, _INTERVAL_5MIN, 0.25, 0.5, 1.0, 2.0, 3.0, _INTERVAL_DAILY,
@@ -1252,6 +1253,66 @@ def _run_one_off_probe(
         )
         save_state(state)
         raise
+
+
+def _queue_booking_screenshots_if_due(now_pt: datetime | None = None) -> bool:
+    """From 10 PM PT, queue the receipt screenshot backfill once per PT day; later ticks catch up after a failure."""
+    now_pt = now_pt or datetime.now(tz=PT)
+    if now_pt.hour < _SCREENSHOT_HOUR_PT:
+        return False
+    today = now_pt.date().isoformat()
+    first_tick = now_pt.minute < 15
+    try:
+        if load_state().get("screenshots_queued_on") == today:
+            return False
+        # Mark first: the worker and the 10 PM scan rewrite whole state, so a marker saved after the send can be lost.
+        state = load_state()
+        state["screenshots_queued_on"] = today
+        save_state(state)
+        try:
+            queued = _enqueue_work("booking_screenshots")
+        except Exception:
+            queued = False
+            raise
+        finally:
+            if not queued:
+                state = load_state()
+                state["screenshots_queued_on"] = None
+                save_state(state)
+        if not queued:
+            raise RuntimeError("work queue is not configured")
+        return True
+    except Exception as exc:
+        print(f"Could not queue booking screenshots: {exc}")
+        if first_tick:
+            try:
+                send_telegram(f"Booking screenshots could not be queued tonight: {exc}. Retrying every 15 minutes until midnight; this alert repeats hourly.")
+            except Exception as alert_exc:
+                print(f"Booking screenshots queue alert failed: {alert_exc}")
+        return False
+
+
+_SCREENSHOT_HEARTBEAT_HOUR_PT = 8
+_SCREENSHOT_MAX_SILENCE_HOURS = 30
+
+
+def _alert_if_screenshot_job_stalled(now_pt: datetime | None = None) -> bool:
+    """Once each morning, warn if the nightly job has not recorded a run (even an empty one) recently."""
+    now_pt = now_pt or datetime.now(tz=PT)
+    if now_pt.hour != _SCREENSHOT_HEARTBEAT_HOUR_PT or now_pt.minute >= 15:
+        return False
+    try:
+        last = (load_state().get("last_screenshot_run") or {}).get("at")
+        if not last:
+            return False
+        age = now_pt.astimezone(timezone.utc) - datetime.fromisoformat(last.replace("Z", "+00:00"))
+        if age < timedelta(hours=_SCREENSHOT_MAX_SILENCE_HOURS):
+            return False
+        send_telegram(f"Booking screenshot job has not run since {last}. Check the 10 PM queue and CloudWatch logs.")
+        return True
+    except Exception as exc:
+        print(f"Screenshot heartbeat check failed: {exc}")
+        return False
 
 
 def _queue_release_probe_session_if_needed(state: dict, now_pt: datetime | None = None) -> bool:
