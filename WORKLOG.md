@@ -1,5 +1,8 @@
 # Work Log
 
+- [2026-12-04 - Receipts, screenshots and timetable](worklog/2026-12-04-receipts-screenshots-and-timetable.md)  
+  [2026-12-04 - 收据、截图与时间表](worklog/2026-12-04-receipts-screenshots-and-timetable.md)
+
 # 工作日志
 
 - [2026-11-19 - Microlog telemetry integration](worklog/2026-11-19-microlog-telemetry.md)<br>
