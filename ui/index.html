@@ -788,6 +788,13 @@
       background: #fff;
     }
     .btn-danger:hover { background: #fef2f2; }
+    .cell.blocked { background: repeating-linear-gradient(45deg, #f3f4f6, #f3f4f6 4px, #e5e7eb 4px, #e5e7eb 8px); cursor: not-allowed; }
+    .cell-block-x { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #6b7280; font-size: 0.8rem; font-weight: 700; line-height: 1; pointer-events: none; }
+    .day-block-btn { margin-left: 6px; font-size: 0.6rem; padding: 1px 6px; border: 1px solid #9ca3af; border-radius: 4px; background: #fff; color: #4b5563; cursor: pointer; }
+    .day-block-btn.active { background: #4b5563; color: #fff; }
+    .grid-extend-row { display: flex; justify-content: flex-start; padding: 8px 0; }
+    .grid-extend-btn { font-size: 0.75rem; padding: 4px 12px; border: 1px solid #93c5fd; border-radius: 6px; background: #fff; color: #2563eb; cursor: pointer; }
+    .grid-extend-btn:disabled { opacity: 0.5; cursor: default; }
     .day-shots-btn { margin-left: 6px; font-size: 0.6rem; padding: 1px 6px; border: 1px solid #93c5fd; border-radius: 4px; background: #fff; color: #2563eb; cursor: pointer; }
     .day-shots-btn:hover { background: #eff6ff; }
     .weekend-shots-btn { align-self: center; justify-self: start; z-index: 1; font-size: 0.72rem; font-weight: 600; padding: 7px 10px; }
@@ -1008,6 +1015,7 @@
         <div id="telegram-calls-table"></div>
       </div>
     </div>
+    <div class="grid-extend-row"><button type="button" class="grid-extend-btn" id="grid-extend-btn" onclick="extendGridByWeek()">+ Add 7 days</button></div>
     <div class="header-controls-row legend-row" aria-label="Timetable color legend">
       <span class="legend-item"><span class="legend-swatch open"></span>White: open</span>
       <span class="legend-item"><span class="legend-swatch booked"></span>Gray: booked or unavailable</span>
@@ -2782,10 +2790,8 @@ function renderGrid() {
     rightCell.style.gridRow = String(row);
     rightCell.style.gridColumn = String(lastCol);
     const dayBookings = dayBookingList(day);
-    if (openedLabel || dayBookings.length) {
-      rightCell.className = 'row-label-avail-at' + (isWeekend ? ' weekend-detected' : '');
-      if (openedLabel) rightCell.appendChild(document.createTextNode(openedLabel));
-    }
+    rightCell.className = 'row-label-avail-at' + (isWeekend ? ' weekend-detected' : '');
+    if (openedLabel) rightCell.appendChild(document.createTextNode(openedLabel));
     if (dayBookings.length) {
       const shotsBtn = document.createElement('button');
       shotsBtn.type = 'button';
@@ -2795,6 +2801,15 @@ function renderGrid() {
       shotsBtn.addEventListener('click', () => openDayShots(day.date, day.label, dayBookings));
       rightCell.appendChild(shotsBtn);
     }
+    const blockBtn = document.createElement('button');
+    blockBtn.type = 'button';
+    blockBtn.className = 'day-block-btn' + (day.blocked ? ' active' : '');
+    blockBtn.textContent = day.blocked ? 'Unblock' : 'Block';
+    blockBtn.title = day.blocked
+      ? 'Unblock ' + day.label + ' so it can be edited and auto-booked again'
+      : 'Block ' + day.label + ': remove $ and watches, and leave it untouched';
+    blockBtn.addEventListener('click', () => toggleBlockedDay(day.date, !day.blocked));
+    rightCell.appendChild(blockBtn);
     grid.appendChild(rightCell);
 
     const sunday = appState.grid[dayIndex + 1];
@@ -2856,6 +2871,14 @@ function renderGrid() {
           lbl.textContent = count > 1 ? '$' + count : '$';
           cell.appendChild(lbl);
         }
+        if (day.blocked) {
+          cell.classList.add('blocked');
+          const x = document.createElement('span');
+          x.className = 'cell-block-x';
+          x.textContent = '\u2715';
+          cell.appendChild(x);
+          cell.title = day.label + ' is blocked. Unblock the day first to change it.';
+        }
         cell.addEventListener('click', onCellClick);
         cell.addEventListener('contextmenu', onCellRightClick);
         cell.addEventListener('mouseover', onCellMouseOver);
@@ -2872,6 +2895,12 @@ function renderGrid() {
       divider.style.gridRow = `1 / ${headerRows + appState.grid.length + extraRows + 1}`;
       grid.appendChild(divider);
     }
+  }
+  const extendBtn = document.getElementById('grid-extend-btn');
+  if (extendBtn && appState.grid.length) {
+    const maxed = (appState.extra_lookahead_days || 0) >= 56;
+    extendBtn.disabled = maxed;
+    extendBtn.textContent = maxed ? 'Maximum reached' : '+ Add 7 days (after ' + appState.grid[appState.grid.length - 1].label + ')';
   }
   syncTelegramCallsPanelHeight();
 }
@@ -3210,6 +3239,10 @@ function onCellClick(e) {
   e.preventDefault();
   const { date, time, court } = e.currentTarget.dataset;
   const slot = findSlot(date, time, court);
+  if (isDayBlocked(date) && !(slot && slot.mine && !e.shiftKey && clickMode !== 'mine')) {
+    toast('This day is blocked. Unblock it first.');
+    return;
+  }
   if (!e.shiftKey && clickMode !== 'mine' && slot && slot.mine) {
     openReservationPopover(slot, date, e.currentTarget);
     return;
@@ -3238,7 +3271,37 @@ function onCellMouseOut(e) {
 function onCellRightClick(e) {
   e.preventDefault();
   const { date, time, court } = e.currentTarget.dataset;
+  if (isDayBlocked(date)) {
+    toast('This day is blocked. Unblock it first.');
+    return;
+  }
   toggleMine(date, time, court);
+}
+
+function isDayBlocked(date) {
+  const day = appState.grid.find(x => x.date === date);
+  return !!(day && day.blocked);
+}
+
+async function toggleBlockedDay(date, blocked) {
+  const r = await apiFetch('/blocked-day', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ date, blocked }),
+  });
+  if (!r || !r.ok) { toast('Could not ' + (blocked ? 'block' : 'unblock') + ' ' + date); return; }
+  toast((blocked ? 'Blocked ' : 'Unblocked ') + date);
+  await refreshState();
+}
+
+async function extendGridByWeek() {
+  const r = await apiFetch('/extra-lookahead', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ extra_days: (appState.extra_lookahead_days || 0) + 7 }),
+  });
+  if (!r || !r.ok) { toast('Could not add 7 days'); return; }
+  await refreshState();
 }
 
 function findSlot(d, t, court) {

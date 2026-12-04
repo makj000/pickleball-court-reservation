@@ -21,6 +21,7 @@ SCAN_HISTORY_MAX = 300
 # How many days ahead the grid/scan windows cover. Must reach at least 22 days
 # so the weekend-target preview (21-22 days out) is visible and editable.
 LOOKAHEAD_DAYS = 23
+MAX_EXTRA_LOOKAHEAD_DAYS = 56
 
 # Weekend release times eligible for the weekend-target auto-book/watch feature,
 # in SLOT_TIMES order.

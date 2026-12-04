@@ -8,7 +8,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 from config import (
-    BOT_HISTORY_PREFIX, BOT_MAX_HISTORY_TURNS, COURT_PREFERENCE, PT, SCAN_HISTORY_MAX,
+    BOT_HISTORY_PREFIX, BOT_MAX_HISTORY_TURNS, COURT_PREFERENCE, MAX_EXTRA_LOOKAHEAD_DAYS, PT, SCAN_HISTORY_MAX,
     SCAN_LOCK_TTL_SECONDS, SLOT_TIMES, SQS_DELAY_MAX_SECONDS, SQS_STALE_GRACE_SECONDS,
     STATE_BUCKET, STATE_KEY, TARGET_COURTS, TELEGRAM_USAGE_KEY, TELEGRAM_USAGE_MAX,
     WEEKEND_TARGET_TIMES, WORK_QUEUE_URL, _time_text_to_hhmm,
@@ -47,6 +47,8 @@ def _empty_state() -> dict:
         "queued_scheduled_probe_token": None,
         "queued_publish_probe_date": None,
         "auto_book_slots":     [],
+        "blocked_days":        [],
+        "extra_lookahead_days": 0,
         "app_booking_log":     [],
         "booking_history":     [],
         "weekend_target_prefilled_dates": [],
@@ -391,7 +393,20 @@ def _normalize_state(state: dict) -> dict:
         if count > 1:
             entry["count"] = count
         auto_book_slots.append(entry)
-    normalized["auto_book_slots"] = auto_book_slots
+    blocked_days = sorted({
+        d for d in (state.get("blocked_days") or [])
+        if isinstance(d, str) and d >= today_str
+    })
+    normalized["blocked_days"] = blocked_days
+    try:
+        extra_days = int(state.get("extra_lookahead_days") or 0)
+    except (TypeError, ValueError):
+        extra_days = 0
+    normalized["extra_lookahead_days"] = max(0, min(MAX_EXTRA_LOOKAHEAD_DAYS, extra_days))
+    # A blocked day is hands-off: nothing on it may be auto-booked or watched.
+    blocked = set(blocked_days)
+    normalized["auto_book_slots"] = [s for s in auto_book_slots if s["date"] not in blocked]
+    normalized["watched_slots"] = [s for s in normalized["watched_slots"] if s.get("date") not in blocked]
     cutoff = (datetime.now(tz=timezone.utc) - timedelta(hours=25)).isoformat()
     normalized["app_booking_log"] = [
         e for e in (state.get("app_booking_log") or [])
@@ -682,6 +697,8 @@ def _set_weekend_target_defaults(
     Only ever called for a date that has not been touched yet (checked via
     _is_weekend_target_prefilled) so it never overwrites a user's own edits.
     """
+    if date_str in (state.get("blocked_days") or []):
+        return  # stays unmarked so unblocking later still gets the defaults
     if auto_book_times:
         existing = {(ab["date"], ab["time"]) for ab in (state.get("auto_book_slots") or [])}
         additions = [

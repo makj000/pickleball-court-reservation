@@ -7,7 +7,7 @@ import boto3
 
 from config import (
     APP_VERSION, AUTO_BOOKING_DISABLED_MESSAGE, AUTO_BOOKING_ENABLED, CORS_HEADERS,
-    COURT_PREFERENCE, LOOKAHEAD_DAYS, SLOT_TIMES, STATE_BUCKET,
+    COURT_PREFERENCE, LOOKAHEAD_DAYS, MAX_EXTRA_LOOKAHEAD_DAYS, SLOT_TIMES, STATE_BUCKET,
 )
 from state import (
     _auto_book_slot_is_too_close, _has_future_watched_slots, _load_telegram_usage,
@@ -60,7 +60,9 @@ def handle_state(event) -> dict:
     }
 
     grid = []
-    for i in range(LOOKAHEAD_DAYS):
+    blocked_days = set(state.get("blocked_days") or [])
+    extra_days = int(state.get("extra_lookahead_days") or 0)
+    for i in range(LOOKAHEAD_DAYS + extra_days):
         d = today + timedelta(days=i)
         d_str = d.isoformat()
         day_avail = state.get("availability", {}).get(d_str, {})
@@ -83,6 +85,7 @@ def handle_state(event) -> dict:
         grid.append({
             "date":  d_str,
             "label": d.strftime("%a, %b %-d"),
+            "blocked": d_str in blocked_days,
             "slots": slots,
         })
 
@@ -109,6 +112,7 @@ def handle_state(event) -> dict:
             "queued_publish_probe_date": state.get("queued_publish_probe_date"),
             "rec_url":             BASE_URL,
             "auto_book_slots":     state.get("auto_book_slots", []),
+            "extra_lookahead_days": extra_days,
             "my_reservations_synced_at": state.get("my_reservations_synced_at"),
             "my_reservations_source": state.get("my_reservations_source"),
             "friend_reservations_updated_at": state.get("friend_reservations_updated_at"),
@@ -197,6 +201,35 @@ def handle_cancel_reservation(event) -> dict:
             "synced_at": state.get("my_reservations_synced_at"),
         }),
     }
+
+
+def handle_blocked_day(event) -> dict:
+    body = get_body(event)
+    try:
+        day = date.fromisoformat(str(body.get("date")))
+    except ValueError:
+        return {"statusCode": 400, "headers": CORS_HEADERS, "body": json.dumps({"error": "Invalid date"})}
+    blocked = body.get("blocked")
+    if blocked and day > date.today() + timedelta(days=LOOKAHEAD_DAYS + MAX_EXTRA_LOOKAHEAD_DAYS):
+        return {"statusCode": 400, "headers": CORS_HEADERS, "body": json.dumps({"error": "Date is beyond the timetable"})}
+    if not isinstance(blocked, bool):
+        return {"statusCode": 400, "headers": CORS_HEADERS, "body": json.dumps({"error": "Missing blocked"})}
+    state = load_state()
+    days = set(state.get("blocked_days") or [])
+    days.add(day.isoformat()) if blocked else days.discard(day.isoformat())
+    state["blocked_days"] = sorted(days)
+    save_state(state)  # save_state drops auto-book and watch entries on blocked days
+    return {"statusCode": 200, "headers": CORS_HEADERS, "body": json.dumps({"ok": True, "blocked_days": sorted(days)})}
+
+
+def handle_extra_lookahead(event) -> dict:
+    extra = get_body(event).get("extra_days")
+    if not isinstance(extra, int) or isinstance(extra, bool) or not 0 <= extra <= MAX_EXTRA_LOOKAHEAD_DAYS or extra % 7:
+        return {"statusCode": 400, "headers": CORS_HEADERS, "body": json.dumps({"error": f"extra_days must be a multiple of 7 up to {MAX_EXTRA_LOOKAHEAD_DAYS}"})}
+    state = load_state()
+    state["extra_lookahead_days"] = extra
+    save_state(state)
+    return {"statusCode": 200, "headers": CORS_HEADERS, "body": json.dumps({"ok": True, "extra_days": extra})}
 
 
 def handle_watch(event) -> dict:

@@ -3105,3 +3105,68 @@ def test_screenshot_heartbeat_alerts_once_in_the_morning_when_no_recent_run(monk
     store["last_screenshot_run"] = {"at": "2026-06-06T05:00:00+00:00"}
     assert check(datetime(2026, 6, 8, 12, 0, tzinfo=PT)) is False  # only the 8 AM tick checks
     assert check(morning) is True and len(alerts) == 1
+
+
+def _day_after(n):
+    from datetime import date, timedelta
+    return (date.today() + timedelta(days=n)).isoformat()
+
+
+def test_blocked_day_drops_auto_book_and_watch_entries_and_past_blocks():
+    import state as state_mod
+    from datetime import date, timedelta
+
+    day, other = _day_after(30), _day_after(31)
+    normalized = state_mod._normalize_state({
+        "blocked_days": [day, "2000-01-01", 5],
+        "auto_book_slots": [{"date": day, "time": "8:00 AM"}, {"date": other, "time": "8:00 AM"}],
+        "watched_slots": [{"date": day, "time": "9:00 AM", "court": "6"}, {"date": other, "time": "9:00 AM", "court": "6"}],
+    })
+    assert normalized["blocked_days"] == [day]
+    assert [s["date"] for s in normalized["auto_book_slots"]] == [other]
+    assert [s["date"] for s in normalized["watched_slots"]] == [other]
+
+
+def test_extra_lookahead_days_is_clamped():
+    import state as state_mod
+
+    assert state_mod._normalize_state({"extra_lookahead_days": 14})["extra_lookahead_days"] == 14
+    assert state_mod._normalize_state({"extra_lookahead_days": 9999})["extra_lookahead_days"] == 56
+    assert state_mod._normalize_state({"extra_lookahead_days": "x"})["extra_lookahead_days"] == 0
+
+
+def test_blocked_day_and_extra_lookahead_routes_and_grid(monkeypatch):
+    import json
+    import routes as routes_mod
+    import state as state_mod
+    from config import LOOKAHEAD_DAYS
+
+    store = state_mod._empty_state()
+    store["auto_book_slots"] = [{"date": _day_after(3), "time": "8:00 AM"}]
+    monkeypatch.setattr(routes_mod, "load_state", lambda: json.loads(json.dumps(store)))
+    monkeypatch.setattr(routes_mod, "save_state", lambda s: store.update(state_mod._normalize_state(s)))
+    ev = lambda body: {"body": json.dumps(body), "isBase64Encoded": False}
+
+    assert routes_mod.handle_blocked_day(ev({"date": "nope", "blocked": True}))["statusCode"] == 400
+    assert routes_mod.handle_blocked_day(ev({"date": _day_after(3), "blocked": True}))["statusCode"] == 200
+    assert store["blocked_days"] == [_day_after(3)] and store["auto_book_slots"] == []
+    assert routes_mod.handle_blocked_day(ev({"date": _day_after(3), "blocked": False}))["statusCode"] == 200
+    assert store["blocked_days"] == []
+
+    assert routes_mod.handle_extra_lookahead(ev({"extra_days": 5}))["statusCode"] == 400
+    assert routes_mod.handle_extra_lookahead(ev({"extra_days": 7}))["statusCode"] == 200
+    routes_mod.handle_blocked_day(ev({"date": _day_after(2), "blocked": True}))
+    body = json.loads(routes_mod.handle_state({})["body"])
+    assert len(body["grid"]) == LOOKAHEAD_DAYS + 7 and body["extra_lookahead_days"] == 7
+    assert [d["blocked"] for d in body["grid"][:4]] == [False, False, True, False]
+
+
+def test_weekend_prefill_skips_blocked_dates_and_leaves_them_unmarked():
+    import state as state_mod
+
+    day = _day_after(10)
+    state = state_mod._empty_state()
+    state["blocked_days"] = [day]
+    state_mod._set_weekend_target_defaults(state, day, auto_book_times=["8:00 AM"], watch_times=["9:00 AM"])
+    assert state["auto_book_slots"] == [] and state["watched_slots"] == []
+    assert day not in state["weekend_target_prefilled_dates"]
