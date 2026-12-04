@@ -340,6 +340,21 @@ def day_receipt_pages(reservations: list[dict], date_str: str) -> list[str | lis
     return pages
 
 
+def handle_capture_booking_screenshot(event) -> dict:
+    booking_id = str(get_body(event).get("booking_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", booking_id):
+        return {"statusCode": 400, "headers": CORS_HEADERS, "body": json.dumps({"error": "Invalid booking_id"})}
+    from booking_screenshots import capture_one_booking_now
+    try:
+        capture_one_booking_now(booking_id)
+    except LookupError as exc:
+        return {"statusCode": 404, "headers": CORS_HEADERS, "body": json.dumps({"error": str(exc)})}
+    except Exception as exc:
+        print(f"On-demand screenshot failed for {booking_id}: {exc}")
+        return {"statusCode": 502, "headers": CORS_HEADERS, "body": json.dumps({"error": f"Screenshot failed ({type(exc).__name__}); see CloudWatch logs"})}
+    return {"statusCode": 200, "headers": CORS_HEADERS, "body": json.dumps({"ok": True})}
+
+
 def handle_booking_screenshots_pdf(event) -> dict:
     params = event.get("queryStringParameters") or {}
     dates = sorted(set(d.strip() for d in (params.get("dates") or params.get("date") or "").split(",")))

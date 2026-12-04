@@ -3069,9 +3069,40 @@ function openDayShots(dates, label, bookings) {
     const link = b.account.booking_id
       ? ` <a href="https://www.rec.us/app/bookings/${encodeURIComponent(b.account.booking_id)}" target="_blank" rel="noopener noreferrer">View on rec.us</a>`
       : '';
-    return `<div>${caption}<div class="day-shots-caption">No screenshot yet.${link}</div></div>`;
+    const gen = b.account.booking_id
+      ? ` <button type="button" class="day-shots-btn" data-booking-id="${escAttr(b.account.booking_id)}" onclick="generateReceiptNow(this)">Generate screenshot now</button>`
+      : '';
+    return `<div>${caption}<div class="day-shots-caption">No screenshot yet.${link}${gen}</div></div>`;
   }).join('');
   document.getElementById('day-shots-modal').classList.add('show');
+}
+
+async function generateReceiptNow(btn) {
+  btn.disabled = true;
+  btn.textContent = 'Generating... (about 1 minute)';
+  try {
+    const r = await apiFetch('/booking-screenshot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ booking_id: btn.dataset.bookingId }),
+    });
+    if (!r || !r.ok) {
+      const err = r ? await r.json().catch(() => ({})) : {};
+      throw new Error(err.error || ('HTTP ' + (r ? r.status : 'network error')));
+    }
+    await refreshState();
+    const dates = _dayShotsDates.slice();
+    const bookings = [];
+    for (const d of dates) {
+      const day = appState.grid.find(x => x.date === d);
+      if (day) bookings.push(...dayBookingList(day).map(x => dates.length > 1 ? { ...x, label: day.label } : x));
+    }
+    openDayShots(dates, document.getElementById('day-shots-title').textContent.replace(/^Receipts - /, ''), bookings);
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = 'Generate screenshot now';
+    toast('Screenshot failed: ' + err.message);
+  }
 }
 
 function closeDayShots() {

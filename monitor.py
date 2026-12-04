@@ -37,7 +37,7 @@ from scheduler import (
 )
 from telegram import handle_telegram
 from routes import (
-    handle_auto_book, handle_blocked_day, handle_cancel_reservation, handle_extra_lookahead, handle_force_book, handle_friend_reservations,
+    handle_auto_book, handle_blocked_day, handle_cancel_reservation, handle_capture_booking_screenshot, handle_extra_lookahead, handle_force_book, handle_friend_reservations,
     handle_booking_screenshots_pdf, handle_my_reservations, handle_my_reservations_refresh, handle_scan_interval, handle_state,
     handle_watch,
 )
@@ -172,6 +172,9 @@ def _handle_event(event, context):
 
     if path == "/extra-lookahead" and method == "PUT":
         return handle_extra_lookahead(event)
+
+    if path == "/booking-screenshot" and method == "POST":
+        return handle_capture_booking_screenshot(event)
 
     if path == "/booking-screenshots" and method == "GET":
         return handle_booking_screenshots_pdf(event)

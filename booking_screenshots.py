@@ -130,6 +130,24 @@ async def backfill_screenshots(
     return done
 
 
+def capture_one_booking_now(booking_id: str) -> str:
+    """Capture and store one booking's receipt immediately (the Receipts popup button); returns the stored URL."""
+    state = load_state()
+    rows = [s for s in state.get("my_reservations") or [] if s.get("booking_id") == booking_id]
+    if not rows or rows[0].get("account_index") is None:
+        raise LookupError(f"Unknown booking {booking_id}")
+    accounts = {int(a["index"]): a for a in _configured_rec_accounts()}
+    account = accounts.get(int(rows[0]["account_index"]))
+    if not account:
+        raise LookupError(f"No credentials configured for account {rows[0]['account_index']}")
+    image = asyncio.run(capture_booking_screenshot(account, booking_id))
+    url = upload_booking_screenshot(booking_id, min(r["date"] for r in rows), image)
+    state = load_state()
+    attach_screenshot(state, booking_id, url)
+    save_state(state)
+    return url
+
+
 # Worst case per booking is ~150s of Playwright timeouts; starting new work only before this budget
 # keeps the run under the 900s Lambda timeout.
 _START_BUDGET_SECONDS = 600

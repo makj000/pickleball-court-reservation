@@ -147,3 +147,11 @@ A day can be blocked with the per-row Block button (`PUT /blocked-day` with `{da
 时间表显示 `LOOKAHEAD_DAYS`（23）天，再加上 state 里的 `extra_lookahead_days`（7 的倍数，最多 `MAX_EXTRA_LOOKAHEAD_DAYS` = 56）。表格下方的 "+ Add 7 days" 按钮调用 `PUT /extra-lookahead` 传入新的总数，并持久保存在 state 中。扫描仍然只覆盖 `LOOKAHEAD_DAYS`；新增的行用于提前规划 `$`/关注 checklist，所以那些格子没有可用性数据。
 
 每一行的 Block 按钮（`PUT /blocked-day`，参数 `{date, blocked}`）可以把某一天标为 block，存放在 `blocked_days`。屏蔽由 `_normalize_state` 强制执行（每次加载和保存都会运行）：被屏蔽日期上的自动订场和关注条目会被删除，因此抢票、prep 规划器和前端都无法再把它们加回来。被屏蔽的格子显示叉号，点击无效（提示先 unblock）；已有预订的详情弹窗仍可打开。想再编辑那一天，先点 Unblock。过期的屏蔽日期会自动清除。
+
+## On-demand receipt screenshot
+
+When a booking in the Receipts popup has no stored screenshot, the popup shows "Generate screenshot now". It calls `POST /booking-screenshot` with `{booking_id}` (behind Basic Auth), which runs `capture_one_booking_now` synchronously in the API Lambda (one Playwright run, about a minute, within the 900-second timeout of the Function URL), stores the JPEG like the nightly job does, attaches it to every hour of the booking, and the popup reloads. Failures return a 502 with the error text and show a toast; the nightly job still retries independently.
+
+## 即时生成收据截图
+
+Receipts 弹窗里如果某个 booking 还没有截图，会显示 "Generate screenshot now" 按钮。它调用 `POST /booking-screenshot`（参数 `{booking_id}`，需要 Basic Auth），在 API Lambda 里同步运行 `capture_one_booking_now`（一次 Playwright，约一分钟，在 Function URL 的 900 秒超时内），把 JPEG 像夜间任务一样存储并挂到该 booking 的每个小时上，然后弹窗刷新。失败时返回 502 和错误信息并弹出提示；夜间任务仍会独立重试。

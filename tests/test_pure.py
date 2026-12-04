@@ -3170,3 +3170,51 @@ def test_weekend_prefill_skips_blocked_dates_and_leaves_them_unmarked():
     state_mod._set_weekend_target_defaults(state, day, auto_book_times=["8:00 AM"], watch_times=["9:00 AM"])
     assert state["auto_book_slots"] == [] and state["watched_slots"] == []
     assert day not in state["weekend_target_prefilled_dates"]
+
+
+def test_capture_booking_screenshot_route_validates_and_maps_errors(monkeypatch):
+    import json
+    import booking_screenshots as bs
+    import routes as routes_mod
+
+    ev = lambda body: {"body": json.dumps(body), "isBase64Encoded": False}
+    assert routes_mod.handle_capture_booking_screenshot(ev({"booking_id": "../x"}))["statusCode"] == 400
+
+    outcomes = {"ok": None, "missing": LookupError("Unknown booking missing"), "boom": RuntimeError("login timeout")}
+
+    def fake(booking_id):
+        if isinstance(outcomes[booking_id], Exception):
+            raise outcomes[booking_id]
+        return "https://x/y.jpg"
+
+    monkeypatch.setattr(bs, "capture_one_booking_now", fake)
+    assert routes_mod.handle_capture_booking_screenshot(ev({"booking_id": "ok"}))["statusCode"] == 200
+    assert routes_mod.handle_capture_booking_screenshot(ev({"booking_id": "missing"}))["statusCode"] == 404
+    failed = routes_mod.handle_capture_booking_screenshot(ev({"booking_id": "boom"}))
+    assert failed["statusCode"] == 502 and "RuntimeError" in failed["body"] and "login timeout" not in failed["body"]
+
+
+def test_capture_one_booking_now_stores_image_for_every_hour_of_the_booking(monkeypatch):
+    import booking_screenshots as bs
+
+    state = {"my_reservations": [
+        {"date": "2099-01-02", "time": "9:00 AM", "court": "4", "booking_id": "bk", "account_index": 2},
+        {"date": "2099-01-02", "time": "10:00 AM", "court": "4", "booking_id": "bk", "account_index": 2},
+    ]}
+    saved, uploads = [], []
+
+    async def fake_capture(account, booking_id):
+        return b"jpeg"
+
+    monkeypatch.setattr(bs, "load_state", lambda: state)
+    monkeypatch.setattr(bs, "save_state", lambda s: saved.append(True))
+    monkeypatch.setattr(bs, "_configured_rec_accounts", lambda: [{"index": 2, "email": "a@x", "password": "p"}])
+    monkeypatch.setattr(bs, "capture_booking_screenshot", fake_capture)
+    monkeypatch.setattr(bs, "upload_booking_screenshot", lambda b, d, img: uploads.append((b, d)) or "https://x/bk.jpg")
+
+    assert bs.capture_one_booking_now("bk") == "https://x/bk.jpg"
+    assert uploads == [("bk", "2099-01-02")] and saved
+    assert all(r["confirmation_invoice_screenshot_url"] == "https://x/bk.jpg" for r in state["my_reservations"])
+    import pytest
+    with pytest.raises(LookupError):
+        bs.capture_one_booking_now("nope")
