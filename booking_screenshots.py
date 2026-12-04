@@ -45,36 +45,48 @@ async def _dismiss_cookie_banner(page) -> None:
         await page.wait_for_timeout(1_500)
 
 
+async def _log_page_state(page, booking_id: str) -> None:
+    try:
+        text = (await page.inner_text("body", timeout=3_000))[:300].replace("\n", " | ")
+        print(f"Screenshot page state for {booking_id}: url={page.url} text={text!r}")
+    except Exception as exc:
+        print(f"Screenshot page state for {booking_id} unavailable: {type(exc).__name__}")
+
+
 async def capture_booking_screenshot(account: dict, booking_id: str) -> bytes:
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=True, args=_browser_args())
         try:
             context = await browser.new_context(viewport={"width": 1280, "height": 900}, user_agent=_user_agent())
             page = await context.new_page()
-            await page.goto(BOOKING_URL.format(booking_id=booking_id), wait_until="domcontentloaded", timeout=60_000)
-            await _dismiss_cookie_banner(page)
-            email_input = page.locator("input[name=email]")
             try:
-                # rec.us redirects logged-out visitors and opens the login modal by itself, which hides the header button.
-                await email_input.wait_for(timeout=10_000)
-            except PwTimeout:
-                await page.get_by_role("button", name="Log in").first.click(timeout=30_000)
-            await email_input.fill(str(account["email"]))
-            continue_button = page.get_by_role("button", name="Continue with email")
-            if await continue_button.count():
-                await continue_button.click(timeout=10_000)
-            await page.locator("input[name=password]").fill(str(account["password"]))
-            await page.locator("input[name=password]").press("Enter")
-            await page.get_by_text("Billing summary").wait_for(timeout=30_000)
-            try:
-                await page.wait_for_load_state("networkidle", timeout=5_000)
-            except PwTimeout:
-                pass
-            if await page.get_by_role("tab").count() >= 2:
-                await page.get_by_role("tab").nth(1).click(timeout=10_000)
-                await page.get_by_text("Reservation schedule").wait_for(timeout=10_000)
-            await page.wait_for_timeout(2_000)
-            await _dismiss_cookie_banner(page)
+                await page.goto(BOOKING_URL.format(booking_id=booking_id), wait_until="domcontentloaded", timeout=60_000)
+                await _dismiss_cookie_banner(page)
+                email_input = page.locator("input[name=email]")
+                try:
+                    # rec.us redirects logged-out visitors and opens the login modal by itself, which hides the header button.
+                    await email_input.wait_for(timeout=10_000)
+                except PwTimeout:
+                    await page.get_by_role("button", name="Log in").first.click(timeout=30_000)
+                await email_input.fill(str(account["email"]))
+                continue_button = page.get_by_role("button", name="Continue with email")
+                if await continue_button.count():
+                    await continue_button.click(timeout=10_000)
+                await page.locator("input[name=password]").fill(str(account["password"]))
+                await page.locator("input[name=password]").press("Enter")
+                await page.get_by_text("Billing summary").wait_for(timeout=30_000)
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=5_000)
+                except PwTimeout:
+                    pass
+                if await page.get_by_role("tab").count() >= 2:
+                    await page.get_by_role("tab").nth(1).click(timeout=10_000)
+                    await page.get_by_text("Reservation schedule").wait_for(timeout=10_000)
+                await page.wait_for_timeout(2_000)
+                await _dismiss_cookie_banner(page)
+            except Exception:
+                await _log_page_state(page, booking_id)
+                raise
             return await page.screenshot(type="jpeg", quality=85)
         finally:
             await browser.close()

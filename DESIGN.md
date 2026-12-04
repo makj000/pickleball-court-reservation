@@ -154,4 +154,4 @@ When a booking in the Receipts popup has no stored screenshot, the popup shows "
 
 ## 即时生成收据截图
 
-Receipts 弹窗里如果某个 booking 还没有截图，会显示 "Generate screenshot now" 按钮。它调用 `POST /booking-screenshot`（参数 `{booking_id}`，需要 Basic Auth），在 API Lambda 里同步运行 `capture_one_booking_now`（一次 Playwright，约一分钟，在 Function URL 的 900 秒超时内），把 JPEG 像夜间任务一样存储并挂到该 booking 的每个小时上，然后弹窗刷新。失败时返回 502 和错误信息并弹出提示；夜间任务仍会独立重试。
+Receipts 弹窗里如果某个 booking 还没有截图，会显示 "Generate screenshot now" 按钮。它调用 `POST /booking-screenshot`（参数 `{booking_id}`，需要 Basic Auth），在 API Lambda 里同步运行 `capture_one_booking_now`（一次 Playwright，约一分钟，在 Function URL 的 900 秒超时内），把 JPEG 像夜间任务一样存储并挂到该 booking 的每个小时上，然后弹窗刷新。Lambda 内存配置为 2048 MB（手动设置，不由 `deploy.sh` 管理），因为 1024 MB 时 Chromium 会崩溃；截图失败时会记录页面 URL 和页面前 300 个字符的文本。失败时返回 502 和错误信息并弹出提示；夜间任务仍会独立重试。
