@@ -52,6 +52,7 @@ def handle_state(event) -> dict:
                 account_entry[field] = reservation.get(field)
         mine_by_slot.setdefault(key, []).append(account_entry)
     mine_set      = set(mine_by_slot)
+    canceled_set  = {(c["date"], c["time"], c["court"]) for c in state.get("canceled_slots", [])}
     friend_set    = {(s["date"], s["time"], s["court"]) for s in state.get("friend_reservations", [])}
     auto_book_set   = {(ab["date"], ab["time"]) for ab in state.get("auto_book_slots", [])}
     auto_book_count = {
@@ -77,6 +78,7 @@ def handle_state(event) -> dict:
                     "available":   time_avail.get(court),
                     "watching":    key in watched_set,
                     "mine":        key in mine_set,
+                    "canceled":    key in canceled_set and key not in mine_set,
                     "reservation_accounts": mine_by_slot.get(key, []),
                     "friend":      key in friend_set,
                     "auto_booking": (d_str, t) in auto_book_set,
@@ -187,6 +189,9 @@ def handle_cancel_reservation(event) -> dict:
         }
 
     sync_rec_my_reservations(state)
+    state["canceled_slots"] = (state.get("canceled_slots") or []) + [{
+        "date": slot_date, "time": slot_time, "court": court, "canceled_at": _utc_now_iso(),
+    }]
     save_state(state)
     enqueue_calendar_event_delete(reservation)
     return {

@@ -158,8 +158,8 @@ Receipts 弹窗里如果某个 booking 还没有截图，会显示 "Generate scr
 
 ## Cancellation icons in the timetable
 
-When a cancel order is confirmed (single slot or "Cancel all time slots for this day"), each affected cell immediately shows an amber spinner (cancel pending). When `/cancel-reservation` succeeds the cell shows a red crossed-circle icon (canceled), which stays until the page reloads or the slot is reserved again; on failure the icon is removed and the usual failure toast and log entry appear. The marks live only in the page (`cancelMarks`), not in server state.
+When a cancel order is confirmed (single slot or "Cancel all time slots for this day"), each affected cell immediately shows an amber spinner (cancel pending). When `/cancel-reservation` succeeds the cell shows a red crossed-circle icon (canceled), which stays until the page reloads or the slot is reserved again; on failure the icon is removed and the usual failure toast and log entry appear. The pending mark lives only in the page (`cancelMarks`); a successful cancel is also recorded in state as `canceled_slots` (date, time, court), exposed per grid slot as `canceled`, so the canceled icon survives reloads until the date passes or the slot is reserved again.
 
 ## 时间表中的取消图标
 
-确认取消（单个时段或 "Cancel all time slots for this day"）后，受影响的格子立即显示橙色转圈图标（取消中）。`/cancel-reservation` 成功后，格子显示红色的带斜线圆圈图标（已取消），保留到页面刷新或该时段被重新预订；失败时图标会被移除，并照常显示失败提示和日志。这些标记只存在于页面中（`cancelMarks`），不保存到服务器 state。
+确认取消（单个时段或 "Cancel all time slots for this day"）后，受影响的格子立即显示橙色转圈图标（取消中）。`/cancel-reservation` 成功后，格子显示红色的带斜线圆圈图标（已取消），保留到页面刷新或该时段被重新预订；失败时图标会被移除，并照常显示失败提示和日志。取消中的标记只存在于页面中（`cancelMarks`）；取消成功还会作为 `canceled_slots`（日期、时间、场地）记录在 state 中，并在 grid 的每个 slot 上以 `canceled` 返回，所以已取消图标在刷新后仍然保留，直到那一天过去或该时段被重新预订。

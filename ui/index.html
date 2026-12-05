@@ -2884,7 +2884,7 @@ function renderGrid() {
           cell.appendChild(createFriendLabel());
         }
         const cancelKey = day.date + '|' + slot.time + '|' + slot.court;
-        const cancelStatus = cancelMarks.get(cancelKey);
+        const cancelStatus = cancelMarks.get(cancelKey) || (slot.canceled && !slot.mine ? 'done' : undefined);
         if (cancelStatus) {
           cell.classList.add(cancelStatus === 'pending' ? 'cancel-pending' : 'cancel-done');
           const mark = document.createElement('span');

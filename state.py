@@ -48,6 +48,7 @@ def _empty_state() -> dict:
         "queued_publish_probe_date": None,
         "auto_book_slots":     [],
         "blocked_days":        [],
+        "canceled_slots":      [],
         "extra_lookahead_days": 0,
         "app_booking_log":     [],
         "booking_history":     [],
@@ -403,6 +404,20 @@ def _normalize_state(state: dict) -> dict:
     except (TypeError, ValueError):
         extra_days = 0
     normalized["extra_lookahead_days"] = max(0, min(MAX_EXTRA_LOOKAHEAD_DAYS, extra_days))
+    reserved_keys = {(r.get("date"), r.get("time"), r.get("court")) for r in normalized["my_reservations"]}
+    canceled, seen_canceled = [], set()
+    for entry in state.get("canceled_slots") or []:
+        if not isinstance(entry, dict):
+            continue
+        key = (entry.get("date"), entry.get("time"), _normalize_court_number(entry.get("court")))
+        if (
+            not isinstance(key[0], str) or key[0] < today_str or key[1] not in SLOT_TIMES
+            or key[2] is None or key in seen_canceled or key in reserved_keys
+        ):
+            continue
+        seen_canceled.add(key)
+        canceled.append({"date": key[0], "time": key[1], "court": key[2], "canceled_at": entry.get("canceled_at")})
+    normalized["canceled_slots"] = canceled[-200:]
     # A blocked day is hands-off: nothing on it may be auto-booked or watched.
     blocked = set(blocked_days)
     normalized["auto_book_slots"] = [s for s in auto_book_slots if s["date"] not in blocked]

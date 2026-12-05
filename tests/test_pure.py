@@ -3218,3 +3218,53 @@ def test_capture_one_booking_now_stores_image_for_every_hour_of_the_booking(monk
     import pytest
     with pytest.raises(LookupError):
         bs.capture_one_booking_now("nope")
+
+
+def test_canceled_slots_are_kept_until_the_day_passes_or_the_slot_is_reserved_again():
+    import state as state_mod
+
+    keep, rebooked = _day_after(1), _day_after(2)
+    normalized = state_mod._normalize_state({
+        "canceled_slots": [
+            {"date": keep, "time": "10:00 AM", "court": "4"},
+            {"date": keep, "time": "10:00 AM", "court": "4"},
+            {"date": "2000-01-01", "time": "10:00 AM", "court": "4"},
+            {"date": rebooked, "time": "9:00 AM", "court": "6"},
+            {"date": keep, "time": "bad", "court": "6"},
+        ],
+        "my_reservations": [{"date": rebooked, "time": "9:00 AM", "court": "6"}],
+    })
+    assert [(c["date"], c["time"], c["court"]) for c in normalized["canceled_slots"]] == [(keep, "10:00 AM", "4")]
+
+
+def test_cancel_route_records_the_slot_and_the_grid_marks_it_canceled(monkeypatch):
+    import json
+    import routes as routes_mod
+    import state as state_mod
+
+    day = _day_after(1)
+    store = state_mod._empty_state()
+    store["my_reservations"] = [{"date": day, "time": "10:00 AM", "court": "4", "booking_id": "bk", "account_index": 1}]
+    monkeypatch.setattr(routes_mod, "load_state", lambda: json.loads(json.dumps(store)))
+    monkeypatch.setattr(routes_mod, "save_state", lambda s: store.update(state_mod._normalize_state(s)))
+    syncs = []
+
+    def fake_sync(s):
+        syncs.append(1)
+        if len(syncs) > 1:  # the post-cancel sync no longer sees the booking
+            s["my_reservations"] = []
+
+    monkeypatch.setattr(routes_mod, "sync_rec_my_reservations", fake_sync)
+    monkeypatch.setattr(routes_mod, "_configured_rec_accounts", lambda: [{"index": 1}])
+    monkeypatch.setattr(routes_mod, "_get_cached_jwt", lambda s, i: "jwt")
+    monkeypatch.setattr(routes_mod, "cancel_booking_api", lambda jwt, bid, log: (True, {}))
+    monkeypatch.setattr(routes_mod, "enqueue_calendar_event_delete", lambda r: None)
+    monkeypatch.setattr(routes_mod, "presign_reservation_artifacts", lambda r: r)
+    monkeypatch.setattr(routes_mod, "_load_telegram_usage", lambda: [])
+
+    body = {"date": day, "time": "10:00 AM", "court": "4", "account_index": 1, "booking_id": "bk"}
+    assert routes_mod.handle_cancel_reservation({"body": json.dumps(body), "isBase64Encoded": False})["statusCode"] == 200
+    assert [(c["date"], c["time"], c["court"]) for c in store["canceled_slots"]] == [(day, "10:00 AM", "4")]
+    grid = json.loads(routes_mod.handle_state({})["body"])["grid"]
+    slot = next(s for d in grid if d["date"] == day for s in d["slots"] if s["time"] == "10:00 AM" and s["court"] == "4")
+    assert slot["canceled"] is True
