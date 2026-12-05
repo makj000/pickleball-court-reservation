@@ -1,6 +1,6 @@
 # Receipts, Screenshots and Timetable — 2026-11-21 to 2026-12-04
 
-# 收据、截图与时间表 — 2026-11-21 至 2026-12-04
+# 收据、截图与时间表 — 2026-11-21 至 2026-12-05
 
 Requested and done: a "Cancel all time slots for this day" button in the reservation pop-up (8506fc0). Kejia asked why the weekend receipts PDF missed the Sunday 10:00 booking. The PDF now adds a placeholder page (date, time, court, account, booking ID, rec.us link) for any booking without a screenshot. The nightly screenshot failures were root-caused to rec.us auto-opening a login modal that hid the "Log in" button, and the login flow was fixed (bae73fa).
 
@@ -26,6 +26,10 @@ Google OAuth question: the repo uses no OAuth client; calendar invites use an Ap
 
 Google OAuth 问题：代码不使用 OAuth client；日历邀请走 Apps Script web app，其 GCP project 为 "Default"。"Pickleball Court Reservation" Cloud project 在原账号下，没有关联，所以它的 OAuth client 可以先停用、几天后删除。Kejia 尚未反馈是否已操作。
 
-Known unrelated test failures: 7 release-probe tests, plus one date-dependent holiday-reminder test since Christmas is within 22 days. To verify next: the 10 PM run in CloudWatch (one "Queued booking_screenshots.", under 900 seconds, `last_screenshot_run` set). Status: all code committed and deployed; push to origin not yet done.
+Known unrelated test failures: 7 release-probe tests, plus one date-dependent holiday-reminder test since Christmas is within 22 days. To verify next: the 10 PM run in CloudWatch (one "Queued booking_screenshots.", under 900 seconds, `last_screenshot_run` set). Status: all code committed, deployed and pushed.
 
-已知无关的测试失败：7 个 release-probe 测试，以及一个与日期相关的假日提醒测试（圣诞节在 22 天内）。待验证：CloudWatch 中的 10 PM 运行（一次 "Queued booking_screenshots."，900 秒内，`last_screenshot_run` 已写入）。状态：所有代码已提交并部署；尚未推送到 origin。
+已知无关的测试失败：7 个 release-probe 测试，以及一个与日期相关的假日提醒测试（圣诞节在 22 天内）。待验证：CloudWatch 中的 10 PM 运行（一次 "Queued booking_screenshots."，900 秒内，`last_screenshot_run` 已写入）。状态：所有代码已提交、部署并推送。
+
+Cancellation icons (2a632c8, d184383): timetable cells show an amber spinner while a cancel is pending and a red ⊘ once it succeeds. The cancelled mark was first client-only and vanished on reload, so successful cancels are now recorded server-side in `canceled_slots` (dropped when the day passes or the slot is booked again) and returned as `canceled` on grid slots. The earlier Dec 6, 10:00 AM, Court 5 cancellation was backfilled into live state with Kejia's approval.
+
+取消图标（2a632c8、d184383）：取消进行中时格子显示琥珀色转圈，成功后显示红色 ⊘。已取消标记最初只存在前端，刷新就消失，所以现在成功的取消会记录到服务端 `canceled_slots`（日期过去或该时段被重新预订后清除），并作为网格时段的 `canceled` 返回。此前 12 月 6 日 10:00 AM、Court 5 的取消经 Kejia 批准已补写入线上 state。
