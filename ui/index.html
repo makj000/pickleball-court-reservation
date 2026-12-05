@@ -789,6 +789,13 @@
     }
     .btn-danger:hover { background: #fef2f2; }
     .cell.blocked { background: repeating-linear-gradient(45deg, #f3f4f6, #f3f4f6 4px, #e5e7eb 4px, #e5e7eb 8px); cursor: not-allowed; }
+    .cell.cancel-pending { background: #fef3c7; }
+    .cell.cancel-done { background: #fee2e2; }
+    .cell-cancel-mark { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 0.75rem; font-weight: 700; line-height: 1; pointer-events: none; }
+    .cell-cancel-mark.pending { color: #b45309; }
+    .cell-cancel-mark.pending::before { content: ''; width: 9px; height: 9px; border: 2px solid #b45309; border-top-color: transparent; border-radius: 50%; animation: cancel-spin 0.8s linear infinite; }
+    .cell-cancel-mark.done { color: #b91c1c; }
+    @keyframes cancel-spin { to { transform: rotate(360deg); } }
     .cell-block-x { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #6b7280; font-size: 0.8rem; font-weight: 700; line-height: 1; pointer-events: none; }
     .day-block-btn { margin-left: 6px; font-size: 0.6rem; padding: 1px 6px; border: 1px solid #9ca3af; border-radius: 4px; background: #fff; color: #4b5563; cursor: pointer; }
     .day-block-btn.active { background: #4b5563; color: #fff; }
@@ -2480,6 +2487,15 @@ function renderCancelEvents() {
   }).join('');
 }
 
+// 'pending' once the cancel order is sent, 'done' after rec.us confirms; kept for this page session.
+var cancelMarks = new Map();
+
+function setCancelMark(slot, status) {
+  const key = slot.date + '|' + slot.time + '|' + slot.court;
+  if (status) cancelMarks.set(key, status); else cancelMarks.delete(key);
+  renderGrid();
+}
+
 function cancelSlotLabel(slot) {
   if (!slot) return 'reservation';
   return `${slot.date} ${slot.time} Court ${slot.court}`;
@@ -2635,6 +2651,14 @@ function firstAutoBookTarget() {
 // ── Fetch state ───────────────────────────────────────────────────────────────
 function _applyStateData(data) {
   appState = data;
+  // A canceled slot that is reserved again (a new booking) should not keep its "canceled" icon.
+  for (const day of (appState.grid || [])) {
+    for (const s of day.slots) {
+      if (s.mine && cancelMarks.get(day.date + '|' + s.time + '|' + s.court) === 'done') {
+        cancelMarks.delete(day.date + '|' + s.time + '|' + s.court);
+      }
+    }
+  }
   if (!appState.app_version) appState.app_version = null;
   appState.watched_slots_updated_at = appState.watched_slots_updated_at || null;
   appState.friend_reservations_updated_at = appState.friend_reservations_updated_at || null;
@@ -2858,6 +2882,16 @@ function renderGrid() {
           cell.appendChild(createMineLabel(slot));
         } else if (slot.friend) {
           cell.appendChild(createFriendLabel());
+        }
+        const cancelKey = day.date + '|' + slot.time + '|' + slot.court;
+        const cancelStatus = cancelMarks.get(cancelKey);
+        if (cancelStatus) {
+          cell.classList.add(cancelStatus === 'pending' ? 'cancel-pending' : 'cancel-done');
+          const mark = document.createElement('span');
+          mark.className = 'cell-cancel-mark ' + cancelStatus;
+          mark.textContent = cancelStatus === 'pending' ? '' : '\u2298';
+          cell.appendChild(mark);
+          cell.title += '\n' + (cancelStatus === 'pending' ? 'Cancellation in progress' : 'Canceled');
         }
         if (slot.watching && !slot.mine) {
           cell.appendChild(createWatchLabel(slot.available === null && !isPastSlot(day.date, slot.time) && isFocusedScanSlot(day.date, slot.time)));
@@ -3604,6 +3638,8 @@ async function confirmCancelDay() {
   closeCancelModal();
   let done = 0;
   const failures = [];
+  slots.forEach(s => cancelMarks.set(s.date + '|' + s.time + '|' + s.court, 'pending'));
+  renderGrid();
   for (const slot of slots) {
     startCancelTimer(slot);
     addProgressLog('Cancel reservation started', 'POST /cancel-reservation is running for ' + cancelSlotLabel(slot) + '.');
@@ -3622,6 +3658,7 @@ async function confirmCancelDay() {
       const data = await r.json().catch(() => ({}));
       stopCancelTimer();
       if (!r.ok) {
+        setCancelMark(slot, null);
         const error = data.error || ('status ' + r.status);
         failures.push(slot.time + ' Court ' + slot.court + ': ' + error);
         upsertCancelStatus('failed', error, slot, [fmtLogTimestamp(new Date()) + ' Cancel failed', error]);
@@ -3629,9 +3666,11 @@ async function confirmCancelDay() {
         continue;
       }
       done++;
+      setCancelMark(slot, 'done');
       addProgressLog('Cancel reservation completed', cancelSlotLabel(slot) + ' canceled.');
     } catch (e) {
       stopCancelTimer();
+      setCancelMark(slot, null);
       const error = e.message || 'Unknown cancellation error.';
       failures.push(slot.time + ' Court ' + slot.court + ': ' + error);
       upsertCancelStatus('failed', error, slot, [error]);
@@ -3660,6 +3699,7 @@ async function confirmCancelReservation() {
     btn.textContent = 'Canceling...';
   }
   closeCancelModal();
+  setCancelMark(slot, 'pending');
   startCancelTimer(slot);
   addProgressLog('Cancel reservation started', 'POST /cancel-reservation is running for ' + cancelSlotLabel(slot) + '.');
   try {
@@ -3678,6 +3718,7 @@ async function confirmCancelReservation() {
     const data = await r.json().catch(() => ({}));
     stopCancelTimer();
     if (!r.ok) {
+      setCancelMark(slot, null);
       const error = data.error || ('POST /cancel-reservation returned status ' + r.status);
       upsertCancelStatus('failed', error, slot, [
         fmtLogTimestamp(new Date()) + ' Cancel failed',
@@ -3693,11 +3734,13 @@ async function confirmCancelReservation() {
       fmtLogTimestamp(new Date()) + ' Reservations synced',
       fmtLogTimestamp(new Date()) + ' Timetable refreshed',
     ]);
+    setCancelMark(slot, 'done');
     toast('Reservation canceled');
     addProgressLog('Cancel reservation completed', cancelSlotLabel(slot) + ' canceled.');
     await refreshState();
   } catch (e) {
     stopCancelTimer();
+    setCancelMark(slot, null);
     const error = e.message || 'Unknown cancellation error.';
     upsertCancelStatus('failed', error, slot, [
       fmtLogTimestamp(new Date()) + ' Request failed before a cancellation result was returned.',
