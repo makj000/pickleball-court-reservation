@@ -1,4 +1,6 @@
 """Unit tests for pure functions that require no external dependencies."""
+import io
+import json
 import os
 import sys
 from datetime import date, datetime, timezone
@@ -3268,3 +3270,107 @@ def test_cancel_route_records_the_slot_and_the_grid_marks_it_canceled(monkeypatc
     grid = json.loads(routes_mod.handle_state({})["body"])["grid"]
     slot = next(s for d in grid if d["date"] == day for s in d["slots"] if s["time"] == "10:00 AM" and s["court"] == "4")
     assert slot["canceled"] is True
+
+
+def test_report_summary_drops_raw_transactions_and_keeps_errors():
+    import booking_agent as booking_agent_mod
+
+    attempt = {
+        "result": "failed",
+        "transaction": {"reservation": {
+            "request": {"body": "x" * 10_000},
+            "response": {"status": 409, "body": {"message": "The site is already reserved at this time"}},
+        }},
+    }
+    entry = {
+        "ts": "2026-12-12T16:00:05.000Z", "phase": "burst", "result": "failed",
+        "booking_attempts": [attempt] * 6,
+        "targets": [{"date": "2026-12-26", "times": ["8:00 AM"]}],
+    }
+    old = dict(entry, ts="2026-12-05T16:00:05.000Z")
+
+    rows = booking_agent_mod._summarize_probe_log([old] + [entry] * 30, date(2026, 12, 12))
+
+    assert [(r["slot"], r["attempts"]) for r in rows] == [("2026-12-26 8:00 AM", 180)]
+    assert rows[0]["errors"] == ["reservation 409: The site is already reserved at this time"]
+    assert len(json.dumps(rows)) < 1000
+
+
+def test_weekend_report_skips_model_when_nothing_targeted_tried_or_booked(monkeypatch):
+    import booking_agent as booking_agent_mod
+    from config import PT
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 12, 8, 20, 0, tzinfo=PT)
+
+    monkeypatch.setattr(booking_agent_mod, "datetime", FixedDateTime)
+    monkeypatch.setattr(booking_agent_mod, "load_state", lambda: {})
+    monkeypatch.setattr(
+        booking_agent_mod.anthropic,
+        "Anthropic",
+        lambda: (_ for _ in ()).throw(AssertionError("model should not run")),
+    )
+
+    assert booking_agent_mod.run_agent("report") is True
+
+
+@pytest.mark.parametrize("hour, expected", [(7, []), (8, ["report"]), (9, [])])
+def test_report_rule_runs_only_in_its_pacific_hour(monkeypatch, hour, expected):
+    import booking_agent as booking_agent_mod
+    import monitor as monitor_mod
+    from config import PT
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 12, hour, 20, 0, tzinfo=PT)
+
+    phases = []
+    monkeypatch.setattr(monitor_mod, "datetime", FixedDateTime, raising=False)
+    monkeypatch.setattr(booking_agent_mod, "run_agent", phases.append)
+
+    monitor_mod._handle_event({"_booking_agent": True, "phase": "report", "pt_hour": 8}, None)
+
+    assert phases == expected
+
+
+def test_report_summary_keeps_unwrapped_and_unconfirmed_payment_failures():
+    import booking_agent as booking_agent_mod
+
+    entry = {
+        "ts": "2026-12-12T16:00:05.000Z", "phase": "burst", "result": "failed",
+        "booking_attempts": [{"transaction": {
+            "stripe_confirm": {"status": 402, "body": {"error": {"message": "Your card was declined."}}},
+            "verification": {"confirmed": False, "payment_status": "pending"},
+        }}],
+        "targets": [{"date": "2026-12-26", "times": ["8:00 AM"]}],
+    }
+
+    row = booking_agent_mod._summarize_probe_log([entry], date(2026, 12, 12))[0]
+
+    assert row["errors"] == [
+        "stripe_confirm 402: Your card was declined.",
+        "payment not confirmed (status pending)",
+    ]
+    assert row["first_ts"] == "08:00:05 PT"
+
+
+@pytest.mark.parametrize("message, prefix", [
+    ("Nothing booked.", "ℹ️ "),
+    ("Saw open but not booked: 8:00 AM", "⚠️ "),
+    ("Auto-booked pickleball slot(s)", "✅ "),
+])
+def test_telegram_prefix_does_not_mark_unbooked_as_success(monkeypatch, message, prefix):
+    import notify as notify_mod
+
+    sent = []
+    monkeypatch.setattr(notify_mod, "TELEGRAM_BOT_TOKEN", "token")
+    monkeypatch.setattr(notify_mod, "TELEGRAM_CHAT_ID", "chat")
+    monkeypatch.setattr(notify_mod, "urlopen", lambda req, **kwargs: sent.append(json.loads(req.data)) or io.BytesIO(b'{"ok": true}'))
+    monkeypatch.setattr(notify_mod, "_append_notification_to_history", lambda *args: None)
+
+    notify_mod.send_telegram(message)
+
+    assert sent[0]["text"].startswith(prefix)

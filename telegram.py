@@ -299,6 +299,8 @@ def _tg_send_to(chat_id: str, text: str) -> None:
     if not TELEGRAM_BOT_TOKEN:
         return
     text = with_weekday_dates(text)
+    if not text.startswith(("✅ ", "❌ ", "⚠️ ", "ℹ️ ")):
+        text = "ℹ️ " + text
     payload = json.dumps({"chat_id": chat_id, "text": text}).encode("utf-8")
     req = Request(
         f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",

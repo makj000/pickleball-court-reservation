@@ -10,12 +10,13 @@ Lambda entry point — all logic lives in the sub-modules:
 import asyncio
 import json
 import time
+from datetime import datetime
 
 import microlog_client
 
 from config import (
     AUTO_BOOKING_DISABLED_MESSAGE, AUTO_BOOKING_ENABLED, CORS_HEADERS,
-    DEFAULT_TIME_FILTER, SCANS_DISABLED_MESSAGE, SCANS_ENABLED, load_check_dates,
+    DEFAULT_TIME_FILTER, PT, SCANS_DISABLED_MESSAGE, SCANS_ENABLED, load_check_dates,
 )
 from http_utils import (
     _build_sync_redirect, _check_auth, _is_lambda_url_request,
@@ -103,6 +104,11 @@ def _handle_event(event, context):
         return
 
     if event.get("_booking_agent"):
+        # EventBridge cron is UTC only, so a rule fires at both DST offsets and this picks one.
+        pt_hour = event.get("pt_hour")
+        if pt_hour is not None and datetime.now(tz=PT).hour != pt_hour:
+            print(f"Booking agent: not the {pt_hour}:00 PT hour, skipping this firing.")
+            return
         from booking_agent import run_agent
         run_agent(event.get("phase", "report"))
         return
@@ -126,7 +132,7 @@ def _handle_event(event, context):
         _queue_release_probe_session_if_needed(state)
         state = load_state()
         interval = _effective_scan_interval_hours(state)
-        from datetime import datetime, timezone
+        from datetime import timezone
         if not _should_run_scheduled_tick(state, datetime.now(tz=timezone.utc)):
             print(f"Skipping tick: interval={interval} hr.")
             return

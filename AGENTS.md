@@ -35,7 +35,8 @@ AWS Lambda, packaged as a Docker container (Lambda Python 3.12 base image + Play
 
 ## Notifications
 
-All notifications go to Telegram (no SMS/SNS). Triggers:
+All notifications go to Telegram (no SMS/SNS). `send_telegram` adds a status prefix by keyword (❌ failure, ⚠️ warning or not booked, ✅ booked/captured/prefilled, ℹ️ otherwise) unless the message already starts with one; bot replies get ℹ️. Triggers:
+所有通知都发到 Telegram。`send_telegram` 按关键词添加状态前缀（❌ 失败，⚠️ 警告或未订到，✅ 已订到/已截图/已预填，其余 ℹ️），消息已带前缀则不再添加；机器人回复一律加 ℹ️。
 
 ### Slot availability alerts (watched & auto-book slots only)
 - **Hourly scheduled scan** — if any watched or auto-book slot is open, sends:
@@ -76,6 +77,9 @@ The single source of truth for what gets auto-booked ($) vs. only watched (👁)
 Eligible times: `WEEKEND_TARGET_TIMES` = 8:00 AM, 9:00 AM, 10:00 AM (config.py). At release time, `_blind_book_release_targets` races one rec.us account per checked time in parallel — 2 accounts/2 times or 3 accounts/3 times, whatever's actually checked.
 可选时段：`WEEKEND_TARGET_TIMES` = 8:00 AM、9:00 AM、10:00 AM（config.py）。抢票时 `_blind_book_release_targets` 会为每个被勾选的时段并行分配一个 rec.us 账号——实际勾选了几个时段就用几个账号（2或3个）。
 
+Why separate accounts (assumed, not verified): parallel bookings from one account could race on the rec.us side, for example two orders spending the same credit balance, or rec.us merging or replacing an open order. This was neither tested nor confirmed in rec.us documentation.
+为什么分用不同账号（推测，未验证）：同一账号并行预订可能在 rec.us 服务器端发生竞争，例如两个订单同时使用同一笔 credit 余额，或 rec.us 合并、顶替未结账订单。这一点既未实测，也未在 rec.us 文档中得到确认。
+
 ## Booking Agent (booking_agent.py)
 
 Claude (claude-haiku-4-5) runs two phases, both dispatched from `run_agent(phase)`. Each phase's Telegram message is the only automatic notification for its concern — there is no separate "watch agent" anymore (retired; its history-pattern judgment was folded into the prep phase below).
@@ -99,8 +103,10 @@ Existing `pickleball-release-probe-queue` rule queues `_run_release_probe_sessio
 - burst (8:00–8:02): `_blind_book_release_targets` races one account per checked time in parallel (see checklist section above)
 - writes `release_probe_log` to state
 
-### report phase — 8:10 AM PT
-EventBridge rule `booking-agent-report`, daily. Reads `release_probe_log` + `my_reservations`, sends a Telegram report on what happened during the 7:58–8:02 AM burst.
+### report phase — 8:20 AM PT
+EventBridge rule `booking-agent-report`, `cron(20 15,16 * * ? *)`. It fires at both UTC offsets and `monitor.handler` runs only the one that lands in the 8 AM PT hour (`pt_hour`). Sends a Telegram report on what happened during the 7:58–8:02 AM burst. Claude receives a per-slot summary of today's `release_probe_log` entries (never the raw HTTP transactions) plus `my_reservations`. On weekends with nothing ticked for the release date, no probes today and nothing booked today, it skips the model call and sends nothing.
+
+EventBridge 规则 `booking-agent-report` 使用 `cron(20 15,16 * * ? *)`，在两个 UTC 偏移各触发一次，`monitor.handler` 只执行落在太平洋时间 8 点的那次（`pt_hour`）。它发送 7:58–8:02 抢票结果的 Telegram 报告。Claude 只收到按时段汇总的当日 `release_probe_log`（不含原始 HTTP 交易）和 `my_reservations`。周末如果放场日期没有任何勾选、当天没有探测记录且没有订到场，则不调用模型，也不发消息。
 
 ### credit_check phase — Friday/Saturday evening
 EventBridge rule `pickleball-anthropic-credit-check`, `cron(0 3 ? * SAT,SUN *)` (7 PM PST / 8 PM PDT on Friday and Saturday). It makes one minimal 1-output-token Claude request before the next morning's release session. Success is silent. If Anthropic credit, authentication, or API access fails, it sends a Telegram warning to recharge or fix the key before the next morning's booking-agent run.
@@ -113,10 +119,10 @@ Runs once daily via `scan_interval_hours = 24.0` (10 PM PT, `_DAILY_SCAN_HOUR_PT
 
 ### EventBridge rules (created by deploy.sh)
 - `booking-agent-prep`: `cron(30 14 * * ? *)` = 7:30 AM PDT (14:30 UTC)
-- `booking-agent-report`: `cron(10 15 * * ? *)` = 8:10 AM PDT (15:10 UTC)
+- `booking-agent-report`: `cron(20 15,16 * * ? *)` = 8:20 AM PT year-round
 - `pickleball-anthropic-credit-check`: `cron(0 3 ? * SAT,SUN *)` = Friday/Saturday 7 PM PST or 8 PM PDT
 
-> Note: cron times assume PDT (UTC-7, summer). Adjust to 15:30/16:10 UTC for PST (winter).
+> Note: the prep cron time assumes PDT (UTC-7, summer); in PST it fires at 6:30 AM PT. The report rule handles both offsets itself.
 
 ## Booking safety limits (scanner.py)
 

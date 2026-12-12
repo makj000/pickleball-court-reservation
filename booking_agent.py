@@ -4,8 +4,8 @@ prep   (daily, EventBridge rule): for the weekend newly entering the 3-week
        preview window (21-22 days out), set default weekend-target checkbox
        state if it hasn't been touched yet, and warn if tomorrow's live
        release target (15 days out) has nothing checked to book.
-report (8:30am PT, EventBridge rule): read probe log + reservations, send
-       results for today's 8am release burst.
+report (8:20am PT, EventBridge rule): summarize today's probe log + reservations
+       and send results for the 8am release burst.
 credit_check (Friday/Saturday evening, EventBridge rule): make a minimal
        Anthropic request and alert on Telegram if it fails, leaving time to
        replenish credit before the next morning's booking-agent run.
@@ -106,13 +106,65 @@ REPORT_TOOLS: list[dict] = [
         "description": (
             "Return current state relevant to booking: today's date, the new day opening "
             "14 days out, existing reservations, current auto_book_slots, watched_slots, "
-            "seen_open_days (when each date was first detected open), and the most recent "
-            "release probe log entries with detailed booking attempts."
+            "seen_open_days (when each date was first detected open), and a per-slot summary "
+            "of today's release probes and booking attempts."
         ),
         "input_schema": {"type": "object", "properties": {}, "required": []},
     },
     *_SHARED_TOOLS,
 ]
+
+
+def _summarize_probe_log(entries: list[dict], day: date) -> list[dict]:
+    """One row per target slot for one day; raw entries carry full HTTP transactions
+    and overflow the model's context window."""
+    rows: dict[str, dict] = {}
+    for entry in entries:
+        try:
+            at = datetime.fromisoformat(str(entry.get("ts", "")).replace("Z", "+00:00")).astimezone(PT)
+        except ValueError:
+            continue
+        if at.date() != day:
+            continue
+        ts = at.strftime("%H:%M:%S PT")
+
+        attempts = entry.get("booking_attempts") or []
+        errors = [entry.get("error")] + [a.get("error") for a in attempts]
+        for attempt in attempts:
+            for step, detail in (attempt.get("transaction") or {}).items():
+                if not isinstance(detail, dict):
+                    continue
+                if step == "verification" and detail.get("confirmed") is False:
+                    errors.append(f"payment not confirmed (status {detail.get('payment_status')})")
+                response = detail.get("response", detail)  # stripe_confirm has no wrapper
+                if not isinstance(response, dict) or int(response.get("status") or 0) < 400:
+                    continue
+                body = response.get("body")
+                if isinstance(body, dict):
+                    body = body.get("error") or body
+                message = body.get("message") if isinstance(body, dict) else body
+                errors.append(f"{step} {response['status']}: {message}")
+
+        slots = [
+            f"{target.get('date')} {time_text}"
+            for target in entry.get("targets") or []
+            for time_text in target.get("times") or []
+        ]
+        for slot in slots or [str(entry.get("slot", "unknown"))]:
+            row = rows.setdefault(slot, {
+                "slot": slot, "first_ts": ts, "last_ts": ts,
+                "results": {}, "attempts": 0, "booked": [], "errors": [],
+            })
+            row["last_ts"] = ts
+            result = f"{entry.get('phase', '?')}:{entry.get('result', '?')}"
+            row["results"][result] = row["results"].get(result, 0) + 1
+            row["attempts"] += len(attempts)
+            row["booked"] += [b for b in entry.get("booked") or [] if b not in row["booked"]]
+            for error in errors:
+                text = str(error or "")[:200]
+                if text and text not in row["errors"] and len(row["errors"]) < 5:
+                    row["errors"].append(text)
+    return list(rows.values())
 
 
 def _get_report_context() -> dict:
@@ -140,7 +192,9 @@ def _get_report_context() -> dict:
             if s.get("date", "") >= today.isoformat()
         ],
         "seen_open_days": state.get("seen_open_days") or {},
-        "release_probe_log": (state.get("release_probe_log") or [])[-30:],
+        "release_probe_summary": _summarize_probe_log(
+            state.get("release_probe_log") or [], datetime.now(tz=PT).date()
+        ),
         "last_release_probe_session": state.get("last_release_probe_session"),
     }
 
@@ -176,10 +230,10 @@ def _run_report_tool(name: str, args: dict) -> dict:
 
 
 _REPORT_SYSTEM = """\
-You are a pickleball court booking agent running at 8:10 AM PT.
+You are a pickleball court booking agent running at 8:20 AM PT.
 
 Your task:
-1. Call get_context to read release_probe_log and my_reservations.
+1. Call get_context to read release_probe_summary and my_reservations.
 2. Check today's day of week (from now_pt in context).
 3. If today is a weekday:
    - If nothing was booked today: send "Nothing booked." and call done.
@@ -187,7 +241,7 @@ Your task:
 4. If today is a weekend, send a full report (3–5 lines, plain text, no markdown):
    [Date] booking report:
    • Booked: [court] [date] [time] / Nothing booked: [reason]
-   • Probes: [N] probes, slot opened at [time] / slot never opened
+   • Attempts: [N] per slot, first at [time] PT
    • [Any useful next note]
 5. Call done.
 
@@ -459,13 +513,24 @@ def run_agent(phase: str) -> bool:
         if REPORT_EMAIL:
             try:
                 send_report_email(
-                    f"Pickleball {now_pt.strftime('%Y-%m-%d')} 8:30 AM probe report",
+                    f"Pickleball {now_pt.strftime('%Y-%m-%d')} 8:20 AM probe report",
                     report_text,
                 )
             except Exception as exc:
                 print(f"Booking agent ({phase}) report email failed: {exc}")
         print(f"Booking agent ({phase}): weekday summary sent.")
         return True
+
+    if phase == "report":
+        state = load_state()
+        new_day = (now_pt.date() + timedelta(days=14)).isoformat()
+        if (
+            _weekday_report_text(state, now_pt) == "Nothing booked."
+            and not _weekend_target_checked_times(state, new_day)
+            and not _summarize_probe_log(state.get("release_probe_log") or [], now_pt.date())
+        ):
+            print(f"Booking agent (report): nothing targeted, tried or booked for {new_day} — skipping model call.")
+            return True
 
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print(f"Booking agent ({phase}): ANTHROPIC_API_KEY not set, skipping.")
@@ -561,7 +626,7 @@ def run_agent(phase: str) -> bool:
         if email_body and REPORT_EMAIL:
             try:
                 send_report_email(
-                    f"Pickleball {datetime.now(tz=PT).strftime('%Y-%m-%d')} 8:30 AM probe report",
+                    f"Pickleball {datetime.now(tz=PT).strftime('%Y-%m-%d')} 8:20 AM probe report",
                     email_body,
                 )
             except Exception as exc:

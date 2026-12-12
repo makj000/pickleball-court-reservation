@@ -60,12 +60,12 @@ Resources:
     UpdateReplacePolicy: Retain
     Properties:
       Name: booking-agent-report
-      ScheduleExpression: cron(30 15 * * ? *)
+      ScheduleExpression: cron(20 15,16 * * ? *)
       State: ENABLED
       Targets:
         - Id: lambda
           Arn: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${FunctionName}
-          Input: '{"_booking_agent":true,"phase":"report"}'
+          Input: '{"_booking_agent":true,"phase":"report","pt_hour":8}'
 
   BookingAgentPrepRule:
     Type: AWS::Events::Rule

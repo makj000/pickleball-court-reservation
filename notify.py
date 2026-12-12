@@ -35,6 +35,10 @@ def send_telegram(message: str) -> None:
         raise RuntimeError("TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID must be configured")
 
     message = with_weekday_dates(message)
+    if not message.startswith(("✅ ", "❌ ", "⚠️ ", "ℹ️ ")):
+        lower = message.lower()
+        prefix = "❌ " if any(word in lower for word in ("failed", "could not", "error")) else "⚠️ " if any(word in lower for word in ("warning", "skipped", "not run", "need", "reminder", "limit reached", "not booked")) else "✅ " if any(word in lower for word in ("booked", "captured", "prefilled")) and "nothing booked" not in lower else "ℹ️ "
+        message = prefix + message
     payload = json.dumps({
         "chat_id": TELEGRAM_CHAT_ID,
         "text": message,
