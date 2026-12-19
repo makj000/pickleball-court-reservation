@@ -425,15 +425,22 @@ def _stripe_confirm_payment_intent(pi_id: str, client_secret: str, pm_id: str) -
         return e.code, body_r
 
 
-def _saved_stripe_payment_method_id(jwt: str, user_id: str | None) -> str | None:
-    if not user_id:
-        return None
+def _saved_card(jwt: str, user_id: str) -> dict | None:
     status, body = _rec_api(f"https://api.rec.us/v1/users/{user_id}/payment-methods", jwt=jwt)
     if status != 200:
+        print(f"  Saved card lookup failed [{status}]")
         return None
-    for method in (body.get("data") or []) if isinstance(body, dict) else []:
-        if not method.get("archivedAt") and method.get("referenceId"):
-            return method["referenceId"]
+    for method in body.get("data") or []:
+        if method.get("archivedAt") or method.get("isTransient"):
+            continue
+        display = method.get("displayData") or {}
+        if display.get("type") != "card" and not display.get("brand"):
+            continue
+        expires = method.get("expiresAt")
+        if expires and datetime.fromisoformat(expires.replace("Z", "+00:00")) <= datetime.now(timezone.utc):
+            continue
+        if method.get("id") and (method.get("referenceId") or "").startswith("pm_"):
+            return method
     return None
 
 
@@ -690,8 +697,15 @@ def book_slot_api(
     payments = []
     if credit_to_apply > 0:
         payments.append({"paymentMethodType": "organization-credit", "amountCents": credit_to_apply})
+    card = None
     if remaining > 0:
-        payments.append({"paymentMethodType": "card-online", "amountCents": remaining})
+        card = _saved_card(jwt, participant_id)
+        if not card:
+            transaction_log["error"] = "No usable saved card found for checkout"
+            print(f"  {transaction_log['error']}")
+            return False
+        payments.append({"paymentMethodType": "card-online", "amountCents": remaining,
+                         "paymentMethodId": card["id"]})
     if not payments:
         payments.append({"paymentMethodType": "free", "amountCents": 0})
 
@@ -724,16 +738,13 @@ def book_slot_api(
         included_obj = result.get("included") or {}
         stripe_payments = (included_obj.get("payments") or [])
         stripe_confirmed = False
-        if data_obj.get("status") == "pending" and stripe_payments:
-            gd = (stripe_payments[0].get("gatewayData") or {})
+        if payment_status == "pending" and card:
+            gd = next((p["gatewayData"] for p in stripe_payments
+                       if (p.get("gatewayData") or {}).get("paymentIntentId")), {})
             pi_id  = gd.get("paymentIntentId")
             cs     = gd.get("clientSecret")
-            pms    = gd.get("paymentMethods") or []
-            pm_id_stripe = pms[0].get("id") if pms else None
-            if not pm_id_stripe and pi_id and cs:
-                # rec.us no longer lists the saved card in gatewayData; read it from the account instead.
-                pm_id_stripe = _saved_stripe_payment_method_id(jwt, data_obj.get("creatorUserId"))
-            if pi_id and cs and pm_id_stripe and STRIPE_PUBLISHABLE_KEY:
+            pm_id_stripe = card["referenceId"]
+            if pi_id and cs and STRIPE_PUBLISHABLE_KEY:
                 print(f"  Confirming Stripe PI {pi_id[:28]}…")
                 s_stripe, stripe_body = _stripe_confirm_payment_intent(pi_id, cs, pm_id_stripe)
                 print(f"  Stripe confirm [{s_stripe}]: status={stripe_body.get('status')}")

@@ -1291,7 +1291,12 @@ def test_book_slot_api_reservation_body_uses_site_activity_ids(monkeypatch):
     }]
 
 
-def test_book_slot_api_payment_body_includes_cart_version(monkeypatch):
+@pytest.fixture
+def saved_card(monkeypatch):
+    monkeypatch.setattr("rec_api._saved_card", lambda jwt, user: {"id": "saved", "referenceId": "pm_test"})
+
+
+def test_book_slot_api_payment_body_includes_cart_version(monkeypatch, saved_card):
     import rec_api as rec_api_mod
 
     calls = []
@@ -1321,7 +1326,7 @@ def test_book_slot_api_payment_body_includes_cart_version(monkeypatch):
     assert pay_body["auditAffectedOrderItemIds"] == ["item-1", "item-2"]
 
 
-def test_book_slot_api_retries_without_customer_user_id_on_invalid_body(monkeypatch):
+def test_book_slot_api_retries_without_customer_user_id_on_invalid_body(monkeypatch, saved_card):
     import rec_api as rec_api_mod
 
     bodies = []
@@ -1348,7 +1353,7 @@ def test_book_slot_api_retries_without_customer_user_id_on_invalid_body(monkeypa
     assert transaction_log["reservation_fallback"]["response"]["status"] == 201
 
 
-def test_book_slot_api_trusts_paid_payment_status(monkeypatch):
+def test_book_slot_api_trusts_paid_payment_status(monkeypatch, saved_card):
     import rec_api as rec_api_mod
 
     api_calls = []
@@ -1388,7 +1393,7 @@ def test_book_slot_api_trusts_paid_payment_status(monkeypatch):
     assert transaction_log["verification"]["attempts"] == []
 
 
-def test_book_slot_api_trusts_successful_stripe_confirm(monkeypatch):
+def test_book_slot_api_trusts_successful_stripe_confirm(monkeypatch, saved_card):
     import rec_api as rec_api_mod
 
     def fake_rec_api(url, method="GET", body=None, jwt=""):
@@ -1434,23 +1439,34 @@ def test_book_slot_api_trusts_successful_stripe_confirm(monkeypatch):
     assert transaction_log["verification"]["stripe_confirmed"] is True
 
 
-def test_book_slot_api_confirms_with_saved_card_when_gateway_data_lists_no_methods(monkeypatch):
+@pytest.mark.parametrize("credit", [0, 150])
+def test_book_slot_api_selects_saved_card_before_payment(monkeypatch, credit):
     import rec_api as rec_api_mod
 
     confirms = []
 
     def fake_rec_api(url, method="GET", body=None, jwt=""):
         if url.endswith("/reservations"):
-            return 201, {"data": {"id": "order-id", "total": 400, "maxCreditAdjustmentAllowed": 0}}
+            return 201, {"data": {"id": "order-id", "total": 400, "maxCreditAdjustmentAllowed": credit}}
         if url.endswith("/payment-methods"):
             assert "user-1" in url
             return 200, {"data": [
-                {"id": "old", "archivedAt": "2026-01-01T00:00:00Z", "referenceId": "pm_archived"},
-                {"id": "cur", "archivedAt": None, "referenceId": "pm_saved"},
+                {"id": "bank", "displayData": {"type": "us_bank_account"}, "referenceId": "pm_bank"},
+                {"id": "old", "displayData": {"type": "card"}, "archivedAt": "2026-01-01T00:00:00Z",
+                 "referenceId": "pm_archived"},
+                {"id": "expired", "displayData": {"type": "card"}, "expiresAt": "2020-01-01T00:00:00Z",
+                 "referenceId": "pm_expired"},
+                {"id": "temp", "displayData": {"type": "card"}, "isTransient": True, "referenceId": "pm_temp"},
+                {"id": "cur", "displayData": {"type": "card"}, "archivedAt": None, "referenceId": "pm_saved"},
             ]}
+        assert url.endswith("/orders/order-id/pay")
+        expected = [{"paymentMethodType": "organization-credit", "amountCents": credit}] if credit else []
+        expected.append({"paymentMethodType": "card-online", "amountCents": 400 - credit,
+                         "paymentMethodId": "cur"})
+        assert body["data"]["payments"] == expected
         return 200, {
             "data": {"status": "pending", "creatorUserId": "user-1"},
-            "included": {"payments": [{"gatewayData": {
+            "included": {"payments": ([{"gatewayData": {}}] if credit else []) + [{"gatewayData": {
                 "paymentIntentId": "pi_test", "clientSecret": "secret", "paymentMethods": [],
             }}]},
         }
@@ -1470,6 +1486,21 @@ def test_book_slot_api_confirms_with_saved_card_when_gateway_data_lists_no_metho
     ) is True
     assert confirms == [("pi_test", "secret", "pm_saved")]
     assert transaction_log["verification"]["stripe_confirmed"] is True
+
+
+def test_book_slot_api_skips_payment_without_saved_card(monkeypatch):
+    import rec_api as rec
+
+    def fake_api(url, method="GET", body=None, jwt=""):
+        if url.endswith("/reservations"):
+            return 201, {"data": {"id": "order", "total": 400}}
+        assert url.endswith("/users/user-1/payment-methods")
+        return 200, {"data": []}
+
+    monkeypatch.setattr(rec, "_rec_api", fake_api)
+    log = {}
+    assert not rec.book_slot_api("jwt", date(2027, 1, 2), "8:00 AM", "6", log, "user-1")
+    assert "card" in log["error"]
 
 
 def test_book_slot_api_pays_remaining_amount_when_total_includes_existing_items(monkeypatch):
@@ -1510,7 +1541,7 @@ def test_book_slot_api_pays_remaining_amount_when_total_includes_existing_items(
     }
 
 
-def test_book_slot_api_rejects_unconfirmed_payment(monkeypatch):
+def test_book_slot_api_rejects_unconfirmed_payment(monkeypatch, saved_card):
     import rec_api as rec_api_mod
 
     def fake_rec_api(url, method="GET", body=None, jwt=""):
