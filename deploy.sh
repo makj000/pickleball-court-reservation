@@ -92,3 +92,8 @@ else
 fi
 
 echo "==> Done. Lambda is live, Telegram webhook registered."
+
+echo "==> Previewing ECR retention (read-only)..."
+if ! python3 "$SCRIPT_DIR/scripts/ecr_retention.py" "$REGION" "$FUNCTION" "${ECR_URI%:*}"; then
+  echo "WARNING: Deployment completed but the ECR retention preview failed." >&2
+fi

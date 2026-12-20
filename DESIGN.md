@@ -96,6 +96,16 @@ check state) → Lambda executes tools → reply sent back via Telegram Bot API.
 **Notifications:** `notify()` attempts SMS (SNS), email (SES), and Telegram independently
 in sequence; each failure is logged and swallowed so the others still fire.
 
+## ECR retention preview / ECR 镜像保留预览
+
+After deployment, `deploy.sh` runs `python3 scripts/ecr_retention.py` locally. It reads ECR metadata and index manifests in us-west-2, checks the current Lambda image, and prints CSV to stdout. The summary goes to stderr. A preview failure logs a warning after deployment. There is no new cloud job or permission. The preview downloads no image layers and sorts N digests in O(N log N) time.
+
+部署完成后，`deploy.sh` 在本机运行 `python3 scripts/ecr_retention.py`，读取 us-west-2 的 ECR 元数据和索引清单，核对当前 Lambda 镜像，将 CSV 输出到标准输出，摘要输出到标准错误。预览失败时会在部署后记录警告。无需新增云任务或权限。预览不下载镜像层，对 N 个摘要排序的时间复杂度为 O(N log N)。
+
+Keep the three latest top-level images by push time and the last push from each of the three preceding completed Pacific calendar quarters. Overlaps count once and empty quarters stay empty. Always retain the current Lambda digest and dependencies of retained indexes. REVIEW entries require separate approval and a check of published versions before deletion. The script never deletes or retags images.
+
+按推送时间保留最新的三个顶层镜像，以及太平洋时间之前三个完整自然季度各自最后推送的镜像。重叠项只计一次，空季度不补位。始终保留当前 Lambda 的镜像及保留索引引用的依赖。删除 REVIEW 项之前须另行获得批准并检查已发布的版本。脚本不会删除镜像或修改标签。
+
 ## Microlog telemetry
 
 Scheduled Lambda invocations send one sanitized outcome event directly to the Microlog
