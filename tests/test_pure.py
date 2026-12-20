@@ -2260,9 +2260,8 @@ def test_booking_agent_weekday_report_is_short_and_skips_model(monkeypatch):
 
 
 def test_booking_agent_prep_skips_model_when_nothing_actionable(monkeypatch):
-    """Mon-Thu: candidates/imminent_target are provably always empty (see
-    ScheduleExpression comment in infra/pickleball-monitor.yaml), so the prep
-    phase must not spend a model call."""
+    """When every visible future weekend is already prefilled or blocked and
+    there is no imminent release target, prep must not spend a model call."""
     import booking_agent as booking_agent_mod
     from config import PT
 
@@ -2281,7 +2280,14 @@ def test_booking_agent_prep_skips_model_when_nothing_actionable(monkeypatch):
     monkeypatch.setattr(booking_agent_mod, "datetime", FixedDateTime)
     monkeypatch.setattr(booking_agent_mod, "date", FixedDate)
     monkeypatch.setattr(booking_agent_mod, "load_state", lambda: {
-        "auto_book_slots": [], "watched_slots": [], "weekend_target_prefilled_dates": [],
+        "auto_book_slots": [],
+        "watched_slots": [],
+        "weekend_target_prefilled_dates": [
+            "2026-06-13", "2026-06-14",
+            "2026-06-20", "2026-06-21",
+            "2026-06-27",
+        ],
+        "blocked_days": ["2026-06-28"],
         "booking_history": [],
     })
     monkeypatch.setattr(
@@ -2351,6 +2357,54 @@ def test_get_prep_context_flags_candidates_and_imminent_target(monkeypatch):
     assert context["imminent_target"]["date"] == "2026-06-28"
     assert context["imminent_target"]["checked_auto_book_times"] == ["9:00 AM"]
     assert context["imminent_target"]["nothing_queued"] is False
+
+
+def test_get_prep_context_covers_visible_calendar_and_skips_blocked(monkeypatch):
+    import booking_agent as booking_agent_mod
+    from config import PT
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = datetime(2026, 6, 13, 7, 30, 0, tzinfo=PT)  # a Saturday
+            return value.astimezone(tz) if tz is not None else value
+
+    class FixedDate(date):
+        @classmethod
+        def today(cls):
+            return date(2026, 6, 13)
+
+    state = {
+        "auto_book_slots": [],
+        "watched_slots": [],
+        "weekend_target_prefilled_dates": ["2026-06-14", "2026-06-20"],
+        "blocked_days": ["2026-06-21", "2026-07-11"],
+        "extra_lookahead_days": 7,  # visible offsets 1..29 -> through 2026-07-12
+        "booking_history": [],
+    }
+
+    monkeypatch.setattr(booking_agent_mod, "datetime", FixedDateTime)
+    monkeypatch.setattr(booking_agent_mod, "date", FixedDate)
+    monkeypatch.setattr(booking_agent_mod, "load_state", lambda: state)
+
+    context = booking_agent_mod._get_prep_context()
+    dates = [c["date"] for c in context["candidates"]]
+
+    assert "2026-06-13" not in dates  # today excluded
+    assert "2026-06-21" not in dates  # blocked excluded
+    assert "2026-07-11" not in dates  # blocked in extra week excluded
+    assert dates == [
+        "2026-06-14",
+        "2026-06-20",
+        "2026-06-27",
+        "2026-06-28",
+        "2026-07-04",
+        "2026-07-05",
+        "2026-07-12",  # +29 days, visible via extra_lookahead_days
+    ]
+    by_date = {c["date"]: c for c in context["candidates"]}
+    assert by_date["2026-06-14"]["already_prefilled"] is True
+    assert by_date["2026-07-12"]["already_prefilled"] is False
 
 
 def test_set_weekend_targets_tool_writes_and_refuses_to_overwrite(monkeypatch):

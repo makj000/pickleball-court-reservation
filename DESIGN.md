@@ -152,13 +152,13 @@ Receipt screenshots of rec.us booking pages are captured by the `booking_screens
 
 ## Timetable: extra week and blocked days
 
-The timetable shows `LOOKAHEAD_DAYS` (23) days plus `extra_lookahead_days` (state, a multiple of 7, at most `MAX_EXTRA_LOOKAHEAD_DAYS` = 56). The "+ Add 7 days" button under the table calls `PUT /extra-lookahead` with the new total, and the choice persists in state. Scans still cover only `LOOKAHEAD_DAYS`; the extra rows are for planning the `$`/watch checklist, so their cells show no availability.
+The timetable shows `LOOKAHEAD_DAYS` (23) days plus `extra_lookahead_days` (state, a multiple of 7, at most `MAX_EXTRA_LOOKAHEAD_DAYS` = 56). The "+ Add 7 days" button under the table calls `PUT /extra-lookahead` with the new total, and the choice persists in state. Scans still cover only `LOOKAHEAD_DAYS`; the extra rows are for planning the `$`/watch checklist, so their cells show no availability. The daily `prep` planner (`booking_agent.py`) scans all unblocked, unprefilled future weekend dates visible in the timetable (`1` through `LOOKAHEAD_DAYS + extra_lookahead_days - 1`), so newly visible or newly unblocked weekends get default checklist values without overwriting dates already in `weekend_target_prefilled_dates`.
 
 A day can be blocked with the per-row Block button (`PUT /blocked-day` with `{date, blocked}`), stored in `blocked_days`. Blocking is enforced in `_normalize_state`, which runs on every load and save: auto-book and watched entries on blocked days are dropped, so the release booker, the prep planner and the UI cannot re-add them. Blocked cells show a cross and ignore clicks (toast: unblock first); the reservation popover for existing bookings still opens. To edit the day again, click Unblock first. Past blocked dates are dropped automatically.
 
 ## 时间表：加一周与屏蔽日期
 
-时间表显示 `LOOKAHEAD_DAYS`（23）天，再加上 state 里的 `extra_lookahead_days`（7 的倍数，最多 `MAX_EXTRA_LOOKAHEAD_DAYS` = 56）。表格下方的 "+ Add 7 days" 按钮调用 `PUT /extra-lookahead` 传入新的总数，并持久保存在 state 中。扫描仍然只覆盖 `LOOKAHEAD_DAYS`；新增的行用于提前规划 `$`/关注 checklist，所以那些格子没有可用性数据。
+时间表显示 `LOOKAHEAD_DAYS`（23）天，再加上 state 里的 `extra_lookahead_days`（7 的倍数，最多 `MAX_EXTRA_LOOKAHEAD_DAYS` = 56）。表格下方的 "+ Add 7 days" 按钮调用 `PUT /extra-lookahead` 传入新的总数，并持久保存在 state 中。扫描仍然只覆盖 `LOOKAHEAD_DAYS`；新增的行用于提前规划 `$`/关注 checklist，所以那些格子没有可用性数据。每日 `prep` 规划器（`booking_agent.py`）会扫描时间表上所有可见、未屏蔽且尚未预设的未来周末（第 `1` 天到 `LOOKAHEAD_DAYS + extra_lookahead_days - 1` 天），让新显示或刚取消屏蔽的周末自动获得默认 checklist，同时绝不覆盖已在 `weekend_target_prefilled_dates` 中的日期。
 
 每一行的 Block 按钮（`PUT /blocked-day`，参数 `{date, blocked}`）可以把某一天标为 block，存放在 `blocked_days`。屏蔽由 `_normalize_state` 强制执行（每次加载和保存都会运行）：被屏蔽日期上的自动订场和关注条目会被删除，因此抢票、prep 规划器和前端都无法再把它们加回来。被屏蔽的格子显示叉号，点击无效（提示先 unblock）；已有预订的详情弹窗仍可打开。想再编辑那一天，先点 Unblock。过期的屏蔽日期会自动清除。
 

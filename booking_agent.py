@@ -1,9 +1,10 @@
 """Booking agent: two phases.
 
-prep   (daily, EventBridge rule): for the weekend newly entering the 3-week
-       preview window (21-22 days out), set default weekend-target checkbox
-       state if it hasn't been touched yet, and warn if tomorrow's live
-       release target (15 days out) has nothing checked to book.
+prep   (daily, EventBridge rule): for any unprefilled, unblocked future
+       weekend visible in the calendar (LOOKAHEAD_DAYS + extra_lookahead_days),
+       set default weekend-target checkbox state if it hasn't been touched yet,
+       and warn if tomorrow's live release target (15 days out) has nothing
+       checked to book.
 report (8:20am PT, EventBridge rule): summarize today's probe log + reservations
        and send results for the 8am release burst.
 credit_check (Friday/Saturday evening, EventBridge rule): make a minimal
@@ -20,7 +21,7 @@ from datetime import date, datetime, timedelta
 import anthropic
 import holidays
 
-from config import PT, REPORT_EMAIL, SLOT_TIMES, WEEKEND_TARGET_TIMES
+from config import LOOKAHEAD_DAYS, PT, REPORT_EMAIL, SLOT_TIMES, WEEKEND_TARGET_TIMES
 from notify import send_report_email, send_telegram
 from state import (
     _is_weekend_target_prefilled, _set_weekend_target_defaults,
@@ -254,7 +255,8 @@ PREP_TOOLS: list[dict] = [
     {
         "name": "get_context",
         "description": (
-            "Return: weekend dates 21 and 22 days out that may need default weekend-target "
+            "Return: unblocked future weekend dates currently visible in the calendar "
+            "(LOOKAHEAD_DAYS + extra_lookahead_days) that may need default weekend-target "
             "checkboxes (with whether each is already prefilled and whether it's adjacent to "
             "a US federal holiday), the weekend 15 days out (tomorrow's live release target, "
             "if tomorrow is a release day) with its currently checked times, and a summary of "
@@ -317,13 +319,17 @@ def _weekday_holiday_reminder(today: date) -> str | None:
 def _get_prep_context() -> dict:
     state = load_state()
     today = date.today()
+    blocked_days = set(state.get("blocked_days") or [])
+    visible_days = LOOKAHEAD_DAYS + int(state.get("extra_lookahead_days") or 0)
 
     candidates = []
-    for offset in (21, 22):
+    for offset in range(1, visible_days):
         d = today + timedelta(days=offset)
         if d.weekday() < 5:
             continue
         d_str = d.isoformat()
+        if d_str in blocked_days:
+            continue
         candidates.append({
             "date": d_str,
             "weekday_name": d.strftime("%A"),
@@ -391,9 +397,9 @@ def _run_prep_tool(name: str, args: dict) -> dict:
 _PREP_SYSTEM = """\
 You are a pickleball court weekend-target planning agent running once a day.
 
-Your job: for each weekend (Saturday/Sunday) that has newly entered the 3-week
-preview window and has not been prefilled yet, set default checkbox state for
-8:00 AM, 9:00 AM, and 10:00 AM — then tell the user what you set via Telegram.
+Your job: for each weekend (Saturday/Sunday) visible in the calendar that has
+not been prefilled yet, set default checkbox state for 8:00 AM, 9:00 AM, and
+10:00 AM — then tell the user what you set via Telegram.
 
 Process:
 1. Call get_context.

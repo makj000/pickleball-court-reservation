@@ -88,7 +88,7 @@ Claude（claude-haiku-4-5）运行两个阶段，都通过 `run_agent(phase)` �
 ### prep phase — weekend-target planner
 EventBridge rule `pickleball-booking-agent-prep`, `cron(30 14 * * ? *)` (7:30 AM PT, daily). The weekend planner below only has work on Fri/Sat/Sun, but the daily run also sends a Telegram reminder 22 days ahead of any weekday US public holiday (e.g. Veterans Day 2026-11-11, a Wednesday) so the user can decide whether to book it manually — weekday dates are not covered by the checklist or the 7:58 AM release burst. `run_agent("prep")` also has its own cheap pre-check that skips the model call entirely if there's truly nothing to do, as a second layer independent of the schedule.
 
-Job: for the weekend newly entering the 21-22-day preview window, and not yet touched (`weekend_target_prefilled_dates`), decide default checklist state:
+Job: for any unblocked future weekend visible in the calendar (`LOOKAHEAD_DAYS` + `extra_lookahead_days`), and not yet touched (`weekend_target_prefilled_dates`), decide default checklist state:
 - Holiday-adjacent (`holidays` package, checks Fri/Sat/Sun/Mon around the weekend) → all three times default to 👁 watch, never auto-book.
 - Otherwise → all three times default to $ auto-book.
 - Then cross-checks `booking_history` (via `_history_summary`, moved here from the old watch_agent.py): a time with a clear, consistent pattern of *not* being played gets moved to watch instead — but a time with no history at all (e.g. a newly added slot) is left at the default, never penalized for lack of data.
